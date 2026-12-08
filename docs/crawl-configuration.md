@@ -246,7 +246,7 @@ Important WebDriver settings and defaults:
 | `internal_link_hosts` | start URL hosts | Additional trusted hosts that may be navigated. |
 | `browser_args` | built-in headless arguments | Additional Chromium arguments appended to the defaults. |
 
-Each browser worker needs its own Chromium process and consumes significant CPU and memory. Start with one or two workers and increase only after observing the runtime environment and target site.
+Each browser worker needs its own Chromium process and a remote WebDriver session. Start with one or two workers and increase only after observing the runtime environment and target site. The remote service's session limit must be at least `max_concurrency`; remote rendering may also require a larger `wait_timeout_ms` than a local browser.
 
 `render_profile` selects a render adapter implemented in application code. Leave it unset for a generic WebDriver crawl; the Jira connector selects its specialized profile automatically.
 
@@ -302,7 +302,7 @@ by default, including standalone embedded-content links. Set
 trusted hosts to `internal_link_hosts` when they should not be represented as
 external links.
 
-Rendered Jira crawls use the specialized Jira render profile and default to five browser workers. The generic WebDriver timeout, restart, retry, wait, cleanup, and URL-scope settings are also accepted. Use `content_wait_selectors` when a portal needs additional readiness signals. Related links inside Jira article iframes are given up to `iframe_related_links_timeout_ms` to stabilize; the default is `5000`.
+Rendered Jira crawls use the specialized Jira render profile and default to five browser workers. Configure the remote WebDriver service to allow at least five concurrent sessions, or lower `max_concurrency` to match its capacity. The generic WebDriver timeout, restart, retry, wait, cleanup, and URL-scope settings are also accepted. Use `content_wait_selectors` when a portal needs additional readiness signals. Related links inside Jira article iframes are given up to `iframe_related_links_timeout_ms` to stabilize; the default is `5000`.
 
 As with website sources, configure `allowed_url_prefixes` explicitly. The Jira API connector does not derive an allowlist from the portal URL.
 

@@ -4,6 +4,7 @@ metadata:
   name: alida-vector-config
   namespace: alida-vector
 data:
+  # Add webdriver-url: http://selenium:4444 when using browser-backed sources.
   alida.yml: |
     storage:
       metadata:

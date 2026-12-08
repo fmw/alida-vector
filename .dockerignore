@@ -1,7 +1,5 @@
 *
 
-!bin/
-!bin/alida-vector
 !build.clj
 !deps.edn
 !resources/

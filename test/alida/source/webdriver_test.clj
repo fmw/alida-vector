@@ -44,11 +44,25 @@
       #(is (some #{"--no-sandbox"}
                  (browser-args {:browser_args ["--no-sandbox"]}))))))
 
-(deftest remote-webdriver-url-is-forwarded-to-etaoin
+(deftest remote-webdriver-url-replaces-local-browser-paths
   (with-redefs-fn {#'webdriver/webdriver-url
-                   (constantly "http://selenium:4444")}
-    #(is (= "http://selenium:4444"
-            (:webdriver-url (#'webdriver/driver-options {}))))))
+                   (constantly "http://selenium:4444")
+                   #'webdriver/local-driver-options
+                   (constantly {:path-driver "/local/chromedriver"
+                                :path-browser "/local/chromium"})}
+    #(let [options (#'webdriver/driver-options {})]
+       (is (= "http://selenium:4444" (:webdriver-url options)))
+       (is (not (contains? options :path-driver)))
+       (is (not (contains? options :path-browser))))))
+
+(deftest local-browser-start-failure-points-to-remote-webdriver-variable
+  (with-redefs-fn {#'webdriver/webdriver-url (constantly nil)
+                   #'e/chrome (fn [_]
+                                (throw (ex-info "chromedriver not found" {})))}
+    #(is (thrown-with-msg?
+          clojure.lang.ExceptionInfo
+          #"ALIDA_WEBDRIVER_URL"
+          (#'webdriver/start-driver! {:id "support"})))))
 
 (deftest discovers-rendered-pages-and-follows-allowed-links
   (let [visited (atom [])

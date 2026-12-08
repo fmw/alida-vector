@@ -29,13 +29,15 @@ tag:
 ghcr.io/OWNER/alida-vector@sha256:...
 ```
 
-The image runs as a non-root user. The default command is:
+The image runs as a non-root user. Its entrypoint invokes the jar directly, and
+its default arguments are:
 
 ```bash
-alida-vector crawl --config /config/alida.yml
+crawl --config /config/alida.yml
 ```
 
-Pass explicit command arguments to override the default:
+Pass Alida CLI arguments to override the default. Do not include an
+`alida-vector` executable name; the image does not contain that wrapper:
 
 ```bash
 docker run --rm alida-vector:local help
@@ -66,6 +68,8 @@ services:
     shm_size: 2gb
     environment:
       SE_START_VNC: "false"
+      SE_NODE_MAX_SESSIONS: "5"
+      SE_NODE_OVERRIDE_MAX_SESSIONS: "true"
 
   alida:
     image: ghcr.io/OWNER/alida-vector@sha256:...
@@ -77,7 +81,11 @@ Select and pin a supported Selenium image release directly from upstream. The
 Alida project does not build, publish, or scan that image. Keep the WebDriver
 endpoint on a private network: it accepts browser-control commands, and its
 browser must be able to reach every configured source URL. Provision at least
-one browser session for each configured WebDriver worker.
+one browser session for each configured WebDriver worker. Generic WebDriver
+sources default to one worker; rendered Jira sources default to five, which is
+why the example allows five sessions. Adjust both the Selenium session limit
+and Alida's `max_concurrency` together. Remote rendering adds network latency,
+so increase `wait_timeout_ms` when the default is too short for the target.
 
 For a non-container installation, a compatible local Chromium and ChromeDriver
 remain supported through `CHROME_BIN` and `CHROMEDRIVER_BIN`.
@@ -102,6 +110,8 @@ accounts, see [File Sources](file-sources.md).
 Container-specific environment variables:
 
 - `JAVA_TOOL_OPTIONS`: JVM options, such as heap limits.
+- `JAVA_OPTS` is not read by the container entrypoint. Move existing settings
+  to `JAVA_TOOL_OPTIONS`.
 - `TMPDIR`: temporary-file directory. The image sets this to `/tmp`.
 - `ALIDA_WEBDRIVER_URL`: remote WebDriver endpoint for browser-backed sources,
   such as `http://selenium:4444`.

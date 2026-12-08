@@ -209,6 +209,15 @@
           str/trim
           not-empty))
 
+(defn- local-driver-options
+  []
+  (cond-> {}
+    (seq (System/getenv "CHROMEDRIVER_BIN"))
+    (assoc :path-driver (System/getenv "CHROMEDRIVER_BIN"))
+
+    (seq (System/getenv "CHROME_BIN"))
+    (assoc :path-browser (System/getenv "CHROME_BIN"))))
+
 (defn- remove-selectors
   [source-cfg]
   (vec (concat ["script" "style"]
@@ -293,20 +302,28 @@
                             :goog:chromeOptions
                             {:prefs {"profile.default_content_setting_values" {"images" 2}
                                      "profile.managed_default_content_settings" {"images" 2}}}}}
-      remote-url
-      (assoc :webdriver-url remote-url)
-
-      (and (nil? remote-url) (seq (System/getenv "CHROMEDRIVER_BIN")))
-      (assoc :path-driver (System/getenv "CHROMEDRIVER_BIN"))
-
-      (and (nil? remote-url) (seq (System/getenv "CHROME_BIN")))
-      (assoc :path-browser (System/getenv "CHROME_BIN")))))
+      remote-url (assoc :webdriver-url remote-url)
+      (nil? remote-url) (merge (local-driver-options)))))
 
 (defn- start-driver!
   "Plain e/chrome: headless mode comes from the --headless=new browser arg, not
    etaoin's :headless capability (which selects the legacy headless mode)."
   [source-cfg]
-  (e/chrome (driver-options source-cfg)))
+  (let [options (driver-options source-cfg)]
+    (try
+      (e/chrome options)
+      (catch Exception e
+        (if (:webdriver-url options)
+          (throw e)
+          (throw
+           (ex-info
+            (str "Unable to start a local Chromium WebDriver. Set "
+                 "ALIDA_WEBDRIVER_URL to a remote WebDriver endpoint; "
+                 "non-container installations may instead provide "
+                 "CHROMEDRIVER_BIN and CHROME_BIN.")
+            {:type :alida.source.webdriver/local-driver-unavailable
+             :source-id (:id source-cfg)}
+            e)))))))
 
 (defn- quit-driver!
   [driver]

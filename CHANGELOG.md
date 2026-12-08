@@ -1,10 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-08
+
+**Breaking container changes:**
+
+- The published image no longer includes Chromium or ChromeDriver. Configure
+  `ALIDA_WEBDRIVER_URL` and run a separately maintained WebDriver service for
+  browser-backed sources, with at least one browser session per worker.
+- The image entrypoint is now `java -jar /opt/alida-vector/alida-vector.jar` and
+  no longer contains the `alida-vector` executable or `dumb-init`. Pass Alida
+  CLI arguments as the container command or Kubernetes `args`, and update any
+  command or entrypoint override that names either removed executable.
+- The image no longer reads `JAVA_OPTS`; use `JAVA_TOOL_OPTIONS` for JVM
+  settings.
+- The image's default UID/GID changes from `10001` to the distroless non-root
+  identity `65532:65532`. Kubernetes may continue to override it with another
+  non-root identity when mounted files and writable volumes allow that user.
 
 - Publish a distroless, browser-free application image and allow
   browser-backed sources to use an independently maintained remote WebDriver
-  service.
+  service through `ALIDA_WEBDRIVER_URL`.
 - Refresh production Clojure and JVM dependencies and the pinned builder image.
 
 ## 0.1.6 - 2026-09-14

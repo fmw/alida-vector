@@ -15,7 +15,7 @@ ENV JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0 \
     HOME=/tmp \
     TMPDIR=/tmp
 
-COPY --from=builder --chown=65532:65532 /workspace/target/alida-vector.jar /opt/alida-vector/alida-vector.jar
+COPY --from=builder /workspace/target/alida-vector.jar /opt/alida-vector/alida-vector.jar
 
 USER 65532:65532
 WORKDIR /opt/alida-vector
