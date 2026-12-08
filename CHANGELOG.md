@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Publish a distroless, browser-free application image and allow
+  browser-backed sources to use an independently maintained remote WebDriver
+  service.
+- Refresh production Clojure and JVM dependencies and the pinned builder image.
+
 ## 0.1.6 - 2026-09-14
 
 - Refresh the Clojure builder and Debian runtime image digests and upgrade

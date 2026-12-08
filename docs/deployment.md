@@ -1,11 +1,11 @@
 # Deployment
 
-Alida Vector is designed to run as a scheduled batch job. The Docker image contains the application jar, the `alida-vector` wrapper, a Java 21 runtime, Chromium, and Chromedriver for browser-backed source connectors.
+Alida Vector is designed to run as a scheduled batch job. The distroless Docker image contains the application jar and a Java 21 runtime. It intentionally does not contain a shell, package manager, Chromium, ChromeDriver, or their system dependencies.
 
 ## Build the Image
 
 The Dockerfile builds the application jar in a builder stage and copies only the
-jar plus runtime wrapper into the final image:
+jar into the distroless Java runtime image:
 
 ```bash
 docker build -t alida-vector:local .
@@ -29,7 +29,7 @@ tag:
 ghcr.io/OWNER/alida-vector@sha256:...
 ```
 
-The image runs as a non-root `alida` user. The default command is:
+The image runs as a non-root user. The default command is:
 
 ```bash
 alida-vector crawl --config /config/alida.yml
@@ -43,13 +43,44 @@ docker run --rm -v "$PWD/config:/config:ro" alida-vector:local migrate --config 
 docker run --rm -v "$PWD/config:/config:ro" alida-vector:local crawl --config /config/alida.yml
 ```
 
-Mount a config file or directory at `/config`. The image also creates writable
-`/var/cache/alida-vector` and `/tmp/alida-vector` directories for runtime use.
-The image points `HOME` and `TMPDIR` there, and its entrypoint recreates the
-directory when a `/tmp` mount hides the image contents. ChromeDriver keeps each
-session's temporary profile and cache below that directory and removes them when
-the browser quits. Mount `/tmp/alida-vector` (or its `/tmp` parent) as writable
-when the root filesystem is read-only.
+Mount a config file or directory at `/config`. The image points `HOME` and
+`TMPDIR` at `/tmp`. Mount `/tmp` as writable when the root filesystem is
+read-only, as the Kubernetes examples do.
+
+## Browser-backed Sources
+
+The `webdriver` connector and rendered Jira crawl modes need a Chromium
+WebDriver service. The published Alida image does not bundle or publish that
+runtime, keeping browser packages and their vulnerability lifecycle separate
+from the application image.
+
+Run a trusted remote WebDriver service and set `ALIDA_WEBDRIVER_URL` to its
+endpoint. The Selenium project's maintained
+[`selenium/standalone-chromium`](https://github.com/SeleniumHQ/docker-selenium)
+image is one option:
+
+```yaml
+services:
+  selenium:
+    image: selenium/standalone-chromium:<supported-version-or-digest>
+    shm_size: 2gb
+    environment:
+      SE_START_VNC: "false"
+
+  alida:
+    image: ghcr.io/OWNER/alida-vector@sha256:...
+    environment:
+      ALIDA_WEBDRIVER_URL: http://selenium:4444
+```
+
+Select and pin a supported Selenium image release directly from upstream. The
+Alida project does not build, publish, or scan that image. Keep the WebDriver
+endpoint on a private network: it accepts browser-control commands, and its
+browser must be able to reach every configured source URL. Provision at least
+one browser session for each configured WebDriver worker.
+
+For a non-container installation, a compatible local Chromium and ChromeDriver
+remain supported through `CHROME_BIN` and `CHROMEDRIVER_BIN`.
 
 ## Runtime Environment
 
@@ -70,18 +101,16 @@ accounts, see [File Sources](file-sources.md).
 
 Container-specific environment variables:
 
-- `ALIDA_VECTOR_JAR`: path to the jar used by the wrapper. Defaults to `/opt/alida-vector/alida-vector.jar` in the image.
 - `JAVA_TOOL_OPTIONS`: JVM options, such as heap limits.
-- `TMPDIR`: temporary-file directory. The image sets this to
-  `/tmp/alida-vector` so Chromium and ChromeDriver stay inside the writable
-  runtime directory.
+- `TMPDIR`: temporary-file directory. The image sets this to `/tmp`.
+- `ALIDA_WEBDRIVER_URL`: remote WebDriver endpoint for browser-backed sources,
+  such as `http://selenium:4444`.
 - `ALIDA_CHROME_NO_SANDBOX`: explicitly disables Chromium's process sandbox
-  when set to `true`. The supplied image sets this because its non-root
-  container execution prevents Chromium's namespace and setuid sandboxes from
-  starting, including under a default `docker run`. Set it to `false` only when
-  the runtime supports Chromium's sandbox.
-- `CHROME_BIN`: Chromium binary path.
-- `CHROMEDRIVER_BIN`: Chromedriver binary path.
+  when set to `true` for a locally launched browser. The supplied image does not
+  set it.
+- `CHROME_BIN`: local Chromium binary path when no remote WebDriver URL is set.
+- `CHROMEDRIVER_BIN`: local ChromeDriver binary path when no remote WebDriver
+  URL is set.
 
 ## Crawl History Retention
 
@@ -254,9 +283,8 @@ as a unit:
   timezone behavior.
 - Use `ttlSecondsAfterFinished` together with successful and failed Job history
   limits to retain enough evidence for debugging without keeping Pods forever.
-- Size container memory and `JAVA_TOOL_OPTIONS` together so the JVM heap leaves
-  room for Chromium and native allocations when browser-backed sources are in
-  use.
+- Size Alida's container memory and `JAVA_TOOL_OPTIONS` together. Provision the
+  remote WebDriver workload separately for Chromium's native memory use.
 
 The generic manifest provides conservative retry and security defaults,
 including a read-only root filesystem, explicit non-root UID/GID, dropped

@@ -199,7 +199,7 @@ Discovered pages are fetched concurrently; shared fetch concurrency defaults to 
 
 ## JavaScript-Rendered Websites
 
-The WebDriver connector starts Chromium at one or more seed URLs, renders each page, extracts links, and continues through allowed links until the queue is empty or `max_pages` is reached.
+The WebDriver connector starts Chromium at one or more seed URLs, renders each page, extracts links, and continues through allowed links until the queue is empty or `max_pages` is reached. The published Alida image does not bundle a browser; see [Deployment](deployment.md#browser-backed-sources) for the remote WebDriver setup.
 
 ```yaml
 sources:

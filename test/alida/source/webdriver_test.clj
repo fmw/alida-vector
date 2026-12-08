@@ -44,6 +44,12 @@
       #(is (some #{"--no-sandbox"}
                  (browser-args {:browser_args ["--no-sandbox"]}))))))
 
+(deftest remote-webdriver-url-is-forwarded-to-etaoin
+  (with-redefs-fn {#'webdriver/webdriver-url
+                   (constantly "http://selenium:4444")}
+    #(is (= "http://selenium:4444"
+            (:webdriver-url (#'webdriver/driver-options {}))))))
+
 (deftest discovers-rendered-pages-and-follows-allowed-links
   (let [visited (atom [])
         quit? (atom false)]
