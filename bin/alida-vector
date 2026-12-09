@@ -8,11 +8,9 @@ fi
 
 jar_path="${ALIDA_VECTOR_JAR:-$(dirname "$0")/../target/alida-vector.jar}"
 
-# A Kubernetes emptyDir mounted at /tmp hides the directory created in the
-# image. Recreate it before ChromeDriver or the JVM attempts to make temp files.
+# Ensure the configured temporary directory exists before the JVM uses it.
 mkdir -p "${TMPDIR:-/tmp}"
 
-# JAVA_OPTS lets callers cap the heap (the crawl holds a run's documents, chunks,
-# and embedding vectors in memory). The container sets a sane container-aware
-# default; JAVA_TOOL_OPTIONS is also honored by the JVM automatically.
+# JAVA_OPTS is supported by this local wrapper. JAVA_TOOL_OPTIONS is honored by
+# the JVM directly and is the setting used by the published container.
 exec java ${JAVA_OPTS:-} -jar "$jar_path" "$@"

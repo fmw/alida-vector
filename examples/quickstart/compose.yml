@@ -16,7 +16,7 @@ services:
       - postgres-data:/var/lib/postgresql/data
 
   alida:
-    image: ghcr.io/fmw/alida-vector:0.1
+    image: ghcr.io/fmw/alida-vector:0.2
     depends_on:
       postgres:
         condition: service_healthy

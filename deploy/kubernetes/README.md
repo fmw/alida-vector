@@ -26,6 +26,18 @@ ghcr.io/fmw/alida-vector@sha256:...
 If your cluster uses a private registry, mirror the image into that registry and
 keep the digest pin in the workload manifest.
 
+## Browser-backed Sources
+
+The Alida image does not include Chromium. Provision a remote WebDriver service
+and add its private endpoint to the ConfigMap as `webdriver-url`; the CronJob
+exposes that optional key as `ALIDA_WEBDRIVER_URL`. The Selenium project's
+`selenium/standalone-chromium` image is one independently maintained option.
+
+The WebDriver service needs at least one concurrent browser session for every
+Alida browser worker. Generic WebDriver sources default to one worker, while
+rendered Jira sources default to five. Configure the service for at least five
+sessions or lower the source's `max_concurrency` to match its capacity.
+
 ## Deployment Order
 
 1. Create `namespace.yml`.
@@ -61,7 +73,7 @@ deployment repository as described in the main deployment guide.
 
 The example workloads run as UID/GID `10001`, drop Linux capabilities, disable
 privilege escalation and service-account token mounting, use the runtime-default
-seccomp profile, and make the root filesystem read-only. Bounded `emptyDir`
-volumes keep `/tmp` and `/var/cache/alida-vector` writable. Tune the example
-resource requests, limits, and volume size limits for the configured crawl and
-its browser concurrency before deployment.
+seccomp profile, and make the root filesystem read-only. A bounded `emptyDir`
+volume keeps `/tmp` writable. Tune the example resource requests, limits, and
+volume size limits for the configured crawl. Provision browser resources and
+session capacity on the separate WebDriver workload.

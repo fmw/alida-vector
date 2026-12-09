@@ -203,6 +203,21 @@
                      str/trim
                      str/lower-case)))
 
+(defn- webdriver-url
+  []
+  (some-> (System/getenv "ALIDA_WEBDRIVER_URL")
+          str/trim
+          not-empty))
+
+(defn- local-driver-options
+  []
+  (cond-> {}
+    (seq (System/getenv "CHROMEDRIVER_BIN"))
+    (assoc :path-driver (System/getenv "CHROMEDRIVER_BIN"))
+
+    (seq (System/getenv "CHROME_BIN"))
+    (assoc :path-browser (System/getenv "CHROME_BIN"))))
+
 (defn- remove-selectors
   [source-cfg]
   (vec (concat ["script" "style"]
@@ -212,11 +227,8 @@
 (defn- browser-args
   [source-cfg]
   (vec (concat default-browser-args
-               ;; Chromium's namespace and setuid sandboxes cannot start in this
-               ;; non-root image under either Docker's default runtime profile
-               ;; or the supplied hardened Kubernetes profile. The image opts
-               ;; out explicitly and relies on its container boundary instead;
-               ;; non-container launches retain Chromium's sandbox by default.
+               ;; Some container runtimes cannot start Chromium's namespace or
+               ;; setuid sandboxes, so disabling them remains an explicit opt-in.
                (when (browser-sandbox-disabled?) ["--no-sandbox"])
                (:browser_args source-cfg))))
 
@@ -284,22 +296,34 @@
 
 (defn- driver-options
   [source-cfg]
-  (cond-> {:args (browser-args source-cfg)
-           :capabilities {:pageLoadStrategy "eager"
-                          :goog:chromeOptions
-                          {:prefs {"profile.default_content_setting_values" {"images" 2}
-                                   "profile.managed_default_content_settings" {"images" 2}}}}}
-    (seq (System/getenv "CHROMEDRIVER_BIN"))
-    (assoc :path-driver (System/getenv "CHROMEDRIVER_BIN"))
-
-    (seq (System/getenv "CHROME_BIN"))
-    (assoc :path-browser (System/getenv "CHROME_BIN"))))
+  (let [remote-url (webdriver-url)]
+    (cond-> {:args (browser-args source-cfg)
+             :capabilities {:pageLoadStrategy "eager"
+                            :goog:chromeOptions
+                            {:prefs {"profile.default_content_setting_values" {"images" 2}
+                                     "profile.managed_default_content_settings" {"images" 2}}}}}
+      remote-url (assoc :webdriver-url remote-url)
+      (nil? remote-url) (merge (local-driver-options)))))
 
 (defn- start-driver!
   "Plain e/chrome: headless mode comes from the --headless=new browser arg, not
    etaoin's :headless capability (which selects the legacy headless mode)."
   [source-cfg]
-  (e/chrome (driver-options source-cfg)))
+  (let [options (driver-options source-cfg)]
+    (try
+      (e/chrome options)
+      (catch Exception e
+        (if (:webdriver-url options)
+          (throw e)
+          (throw
+           (ex-info
+            (str "Unable to start a local Chromium WebDriver. Set "
+                 "ALIDA_WEBDRIVER_URL to a remote WebDriver endpoint; "
+                 "non-container installations may instead provide "
+                 "CHROMEDRIVER_BIN and CHROME_BIN.")
+            {:type :alida.source.webdriver/local-driver-unavailable
+             :source-id (:id source-cfg)}
+            e)))))))
 
 (defn- quit-driver!
   [driver]

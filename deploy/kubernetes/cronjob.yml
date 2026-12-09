@@ -59,8 +59,12 @@ spec:
               env:
                 - name: JAVA_TOOL_OPTIONS
                   value: "-XX:MaxRAMPercentage=75.0"
-                - name: XDG_CACHE_HOME
-                  value: /var/cache/alida-vector
+                - name: ALIDA_WEBDRIVER_URL
+                  valueFrom:
+                    configMapKeyRef:
+                      name: alida-vector-config
+                      key: webdriver-url
+                      optional: true
                 - name: ALIDA_DATABASE_URL
                   valueFrom:
                     secretKeyRef:
@@ -91,17 +95,12 @@ spec:
                 - name: config
                   mountPath: /config
                   readOnly: true
-                - name: cache
-                  mountPath: /var/cache/alida-vector
                 - name: tmp
                   mountPath: /tmp
           volumes:
             - name: config
               configMap:
                 name: alida-vector-config
-            - name: cache
-              emptyDir:
-                sizeLimit: 512Mi
             - name: tmp
               emptyDir:
                 sizeLimit: 1Gi
