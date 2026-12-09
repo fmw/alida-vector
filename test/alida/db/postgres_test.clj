@@ -1,12 +1,13 @@
 (ns alida.db.postgres-test
-  (:require [alida.db.postgres :as db]
+  (:require [alida.core.lock :as lock]
+            [alida.db.postgres :as db]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [next.jdbc :as jdbc]))
 
 (deftest advisory-lock-key-is-stable
   (is (= 1849900176771858938
-         (db/advisory-lock-key "support-knowledge-base"))))
+         (lock/lock-key (:lock-namespace db/ledger-spec) "support-knowledge-base"))))
 
 (deftest prune-candidates-can-be-scoped-to-selected-indexes
   (let [candidates [{:id 1 :index_name "docs"}

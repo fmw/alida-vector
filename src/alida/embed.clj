@@ -1,5 +1,5 @@
 (ns alida.embed
-  (:require [alida.retry :as retry]
+  (:require [alida.core.retry :as retry]
             [alida.text :as text]
             [clojure.data.json :as json]
             [hato.client :as http]))

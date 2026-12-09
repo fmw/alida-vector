@@ -1,6 +1,9 @@
 (ns alida.main
   (:gen-class)
   (:require [alida.cli :as cli]
+            [alida.core.llm.azure-openai]
+            [alida.core.llm.openai]
+            [alida.core.llm.vertex-ai]
             [alida.embed.azure-openai]
             [alida.embed.openai]
             [alida.embed.vertex-ai]
@@ -9,10 +12,7 @@
             [alida.source.local]
             [alida.source.s3]
             [alida.source.webdriver]
-            [alida.source.website]
-            [alida.verify.azure-openai]
-            [alida.verify.openai]
-            [alida.verify.vertex-ai]))
+            [alida.source.website]))
 
 (defn -main
   [& argv]

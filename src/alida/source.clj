@@ -1,5 +1,5 @@
 (ns alida.source
-  (:require [alida.retry :as retry]
+  (:require [alida.core.retry :as retry]
             [alida.url :as url]
             [clojure.string :as str]
             [hato.client :as http])

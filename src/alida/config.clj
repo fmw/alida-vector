@@ -1,42 +1,10 @@
 (ns alida.config
   (:require [alida.config.schema :as schema]
-            [alida.env :as env]
+            [alida.core.config :as core-config]
+            [alida.core.env :as env]
             [alida.lang :as lang]
             [alida.vector.pgvector :as pgvector]
-            [clj-yaml.core :as yaml]
-            [clojure.java.io :as io]
-            [clojure.string :as str]
-            [malli.core :as m]
-            [malli.error :as me])
-  (:import [java.math BigInteger]
-           [java.security MessageDigest]))
-
-(defn- sha-256
-  [s]
-  (let [digest (.digest (MessageDigest/getInstance "SHA-256")
-                        (.getBytes s "UTF-8"))]
-    (format "%064x" (BigInteger. 1 digest))))
-
-(defn- parse-yaml-file
-  [path]
-  (with-open [reader (io/reader path)]
-    (yaml/parse-stream reader :keywords true)))
-
-(defn- explain-message
-  [config]
-  (->> (m/explain schema/Config config)
-       me/humanize
-       env/redact
-       pr-str
-       (str "Invalid Alida config: ")))
-
-(defn- validate-schema!
-  [config]
-  (when-not (m/validate schema/Config config)
-    (throw (ex-info (explain-message config)
-                    {:type :alida.config/invalid
-                     :errors (env/redact (me/humanize (m/explain schema/Config config)))})))
-  config)
+            [clojure.string :as str]))
 
 (defn- normalize-storage
   [config]
@@ -84,15 +52,6 @@
    "azure-openai" [:endpoint :deployment_name :api_key]
    "vertex-ai" [:project :location :model]})
 
-(def required-verification-keys
-  {"openai" [:model :api_key]
-   "azure-openai" [:endpoint :deployment_name :model :api_key]
-   "vertex-ai" [:project :location :model]})
-
-(defn- verification-enabled?
-  [verification]
-  (not= false (:enabled verification)))
-
 (defn- validate-required-embedding-keys!
   [index]
   (let [embedding (:embedding index)
@@ -107,121 +66,6 @@
                        :provider (:provider embedding)
                        :key k})))
     index))
-
-(defn- validate-required-verification-keys!
-  [config]
-  (let [verification (:verification config)
-        provider (:provider verification)
-        required-keys (required-verification-keys (:provider verification))]
-    (when (verification-enabled? verification)
-      (when-not provider
-        (throw (ex-info "Invalid verification config: provider is required when verification is enabled"
-                        {:type :alida.config/missing-verification-provider-config
-                         :key :provider})))
-      (doseq [k required-keys
-              :when (nil? (get verification k))]
-        (throw (ex-info (str "Invalid verification config: provider "
-                             (:provider verification)
-                             " requires "
-                             (name k))
-                        {:type :alida.config/missing-verification-provider-config
-                         :provider (:provider verification)
-                         :key k})))))
-  config)
-
-(defn- validate-verification-options!
-  [config]
-  (let [verification (:verification config)
-        provider (:provider verification)
-        temperature (:temperature verification)
-        top-p (:top_p verification)
-        max-completion-tokens (:max_completion_tokens verification)
-        max-prompt-tokens (:max_prompt_tokens verification)]
-    (when (and (some? temperature) (not (<= 0.0 temperature 2.0)))
-      (throw (ex-info "Invalid verification config: temperature must be between 0.0 and 2.0"
-                      {:type :alida.config/invalid-verification-provider-config
-                       :key :temperature
-                       :value temperature})))
-    (when (and (some? top-p) (not (<= 0.0 top-p 1.0)))
-      (throw (ex-info "Invalid verification config: top_p must be between 0.0 and 1.0"
-                      {:type :alida.config/invalid-verification-provider-config
-                       :key :top_p
-                       :value top-p})))
-    (when (and (some? temperature) (some? top-p))
-      (throw (ex-info "Invalid verification config: configure temperature or top_p, not both"
-                      {:type :alida.config/invalid-verification-provider-config
-                       :keys [:temperature :top_p]})))
-    (when (and (some? max-completion-tokens) (not (pos-int? max-completion-tokens)))
-      (throw (ex-info "Invalid verification config: max_completion_tokens must be positive"
-                      {:type :alida.config/invalid-verification-provider-config
-                       :key :max_completion_tokens
-                       :value max-completion-tokens})))
-    (when (and (not (#{"openai" "azure-openai"} provider))
-               (some #(contains? verification %)
-                     [:temperature :top_p :max_completion_tokens :reasoning_effort :verbosity]))
-      (throw (ex-info (str "Invalid verification config: provider " provider
-                           " does not support OpenAI chat completion parameters")
-                      {:type :alida.config/invalid-verification-provider-config
-                       :provider provider})))
-    (when (and (some? max-prompt-tokens) (not (pos-int? max-prompt-tokens)))
-      (throw (ex-info "Invalid verification config: max_prompt_tokens must be positive"
-                      {:type :alida.config/invalid-verification-provider-config
-                       :key :max_prompt_tokens
-                       :value max-prompt-tokens})))
-    (doseq [k [:max_retries :retry_initial_ms :retry_max_delay_ms]
-            :let [v (get verification k)]
-            :when (and (some? v) (not (pos-int? v)))]
-      (throw (ex-info (str "Invalid verification config: " (name k) " must be positive")
-                      {:type :alida.config/invalid-verification-provider-config
-                       :key k
-                       :value v})))
-    (doseq [k [:retry_jitter_ms :inter_prompt_delay_ms]
-            :let [v (get verification k)]
-            :when (and (some? v) (not (nat-int? v)))]
-      (throw (ex-info (str "Invalid verification config: " (name k) " must be zero or positive")
-                      {:type :alida.config/invalid-verification-provider-config
-                       :key k
-                       :value v}))))
-  config)
-
-(defn- validate-verification-attestations!
-  [config]
-  (let [{:keys [attestor trusted_sources]}
-        (get-in config [:verification :attestations])
-        source-names (map :name trusted_sources)]
-    (when (and (some? attestor) (str/blank? attestor))
-      (throw (ex-info "Invalid verification attestations config: attestor must not be blank"
-                      {:type :alida.config/invalid-verification-attestations
-                       :key :attestor})))
-    (when-not (= (count source-names) (count (distinct source-names)))
-      (throw (ex-info "Invalid verification attestations config: trusted source names must be unique"
-                      {:type :alida.config/invalid-verification-attestations
-                       :key :trusted_sources})))
-    (doseq [{:keys [name attestors max_pool_size]} trusted_sources]
-      (when (str/blank? name)
-        (throw (ex-info "Invalid verification attestations config: trusted source name must not be blank"
-                        {:type :alida.config/invalid-verification-attestations
-                         :key :name})))
-      (when-not (seq attestors)
-        (throw (ex-info (str "Invalid verification attestations config: trusted source " name
-                             " requires at least one attestor")
-                        {:type :alida.config/invalid-verification-attestations
-                         :source name
-                         :key :attestors})))
-      (when (some str/blank? attestors)
-        (throw (ex-info (str "Invalid verification attestations config: trusted source " name
-                             " contains a blank attestor")
-                        {:type :alida.config/invalid-verification-attestations
-                         :source name
-                         :key :attestors})))
-      (when (and (some? max_pool_size) (not (pos-int? max_pool_size)))
-        (throw (ex-info (str "Invalid verification attestations config: trusted source " name
-                             " max_pool_size must be positive")
-                        {:type :alida.config/invalid-verification-attestations
-                         :source name
-                         :key :max_pool_size
-                         :value max_pool_size})))))
-  config)
 
 (defn- validate-retention!
   [config]
@@ -540,33 +384,26 @@
     (validate-chunking! index))
   config)
 
-(defn structural-config
-  "Return the config shape used for hashing. Resolved secret values are never included."
-  [raw-config]
-  (env/redact raw-config))
-
-(defn structural-config-hash
-  [raw-config]
-  (sha-256 (pr-str (structural-config raw-config))))
+(defn- validate-verification!
+  [config]
+  (core-config/validate-verification! (:verification config))
+  config)
 
 (defn load-config
   [path]
-  (let [raw (parse-yaml-file path)
-        config (-> raw
-                   env/interpolate
-                   normalize-storage
-                   validate-schema!
-                   validate-storage!
-                   validate-vector-dimensions!
-                   validate-deterministic-thresholds!
-                   validate-retention!
-                   validate-required-verification-keys!
-                   validate-verification-options!
-                   validate-verification-attestations!
-                   validate-indexes!)]
+  (let [raw (core-config/read-yaml path)
+        config (->> (env/interpolate raw)
+                    normalize-storage
+                    (core-config/validate-schema! schema/Config)
+                    validate-storage!
+                    validate-vector-dimensions!
+                    validate-deterministic-thresholds!
+                    validate-retention!
+                    validate-verification!
+                    validate-indexes!)]
     (assoc config
            :alida.config/path (str path)
-           :alida.config/structural-hash (structural-config-hash raw))))
+           :alida.config/structural-hash (core-config/structural-config-hash raw))))
 
 (defn selected-indexes
   [config index-name]

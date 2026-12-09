@@ -1,6 +1,8 @@
 {:paths ["src" "resources"]
 
  :deps {org.clojure/clojure {:mvn/version "1.12.8"}
+        io.github.fmw/alida-core {:git/url "https://github.com/fmw/alida-core"
+                                  :git/sha "d953640803bb1ed3488824531d615a7815c0c383"}
         org.clojure/tools.cli {:mvn/version "1.4.256"}
         org.clojure/data.json {:mvn/version "2.5.2"}
 

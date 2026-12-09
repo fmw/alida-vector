@@ -1,161 +1,83 @@
 (ns alida.db.postgres
-  (:require [alida.vector.pgvector :as pgvector]
-            [clojure.data.json :as json]
+  (:require [alida.core.attestation :as attestation]
+            [alida.core.db :as core-db]
+            [alida.core.ledger :as ledger]
+            [alida.core.lock :as lock]
+            [alida.core.verdict :as verdict]
+            [alida.vector.pgvector :as pgvector]
+            [clojure.set :as set]
             [clojure.string :as str]
-            [migratus.core :as migratus]
-            [next.jdbc :as jdbc]
-            [next.jdbc.result-set :as rs])
-  (:import [com.zaxxer.hikari HikariConfig HikariDataSource]
-           [java.sql Connection Timestamp]
-           [java.nio ByteBuffer]
-           [java.security MessageDigest]
-           [org.postgresql.util PGobject]))
+            [next.jdbc :as jdbc])
+  (:import [java.sql Timestamp]))
 
-(def lifecycle-statuses
-  #{"activated" "complete" "crawling" "created" "embedding" "error" "rejected" "superseded" "verifying"})
-
-(def verification-verdicts
-  #{"caution" "fail" "pass"})
+(def ledger-spec
+  "The lock namespace must not change: crawls on either side of a deploy would
+   otherwise take different locks for the same index."
+  {:scope-column "index_name"
+   :statuses #{"activated" "complete" "crawling" "created" "embedding" "error" "rejected"
+               "superseded" "verifying"}
+   :initial-status "created"
+   :error-status "error"
+   :active-statuses #{"created" "crawling" "embedding" "verifying"}
+   :finished-statuses #{"complete" "error"}
+   :status-timestamps {"activated" "activated_at"
+                       "rejected" "rejected_at"}
+   :list-columns ["id" "index_name" "lifecycle_status" "verification_verdict"
+                  "embedding_dimensions" "started_at" "finished_at" "activated_at" "rejected_at"]
+   :lock-namespace "alida:index:"
+   :actor "alida-vector"})
 
 (def default-reuse-candidate-run-limit 5)
-
-(def non-terminal-statuses
-  #{"created" "crawling" "embedding" "verifying"})
 
 (def pruneable-lifecycle-statuses
   #{"complete" "error" "rejected" "superseded"})
 
-(def default-stale-run-timeout-minutes 360)
-
 (def jdbc-opts
-  {:builder-fn rs/as-unqualified-lower-maps})
+  core-db/jdbc-opts)
 
-(defn- jsonb
-  [value]
-  (doto (PGobject.)
-    (.setType "jsonb")
-    (.setValue (if (string? value) value (json/write-str value)))))
+(def ^:private pool-options
+  {:pool-name "alida-vector"})
 
-(defn- jsonb-value
-  [value]
-  (cond
-    (instance? PGobject value)
-    (json/read-str (.getValue ^PGobject value) :key-fn keyword)
-
-    (string? value)
-    (json/read-str value :key-fn keyword)
-
-    :else value))
-
-(defn- decode-attestation
-  [row]
-  (some-> row
-          (update :llm_findings jsonb-value)
-          (update :llm_security_findings jsonb-value)
-          (update :raw_response jsonb-value)))
-
-(defn- require-lifecycle-status!
-  [status]
-  (when-not (contains? lifecycle-statuses status)
-    (throw (ex-info (str "Invalid lifecycle status: " status)
-                    {:status status
-                     :valid lifecycle-statuses})))
-  status)
+(def ^:private migration-dir
+  "migrations")
 
 (defn- require-verdict!
   [verdict]
-  (when-not (contains? verification-verdicts verdict)
-    (throw (ex-info (str "Invalid verification verdict: " verdict)
-                    {:verdict verdict
-                     :valid verification-verdicts})))
+  (let [valid (verdict/valid-verdicts verdict/default-scale)]
+    (when-not (contains? valid verdict)
+      (throw (ex-info (str "Invalid verification verdict: " verdict)
+                      {:verdict verdict
+                       :valid valid}))))
   verdict)
 
-(defn- run-id
-  [value]
-  (cond
-    (uuid? value) value
-    (some? value) (java.util.UUID/fromString (str value))
-    :else nil))
-
-(defn- connection?
-  [value]
-  (instance? Connection value))
-
-(defn- with-connection
-  [connectable f]
-  (if (connection? connectable)
-    (f connectable)
-    (with-open [conn (jdbc/get-connection connectable)]
-      (f conn))))
-
-(defn- text-array
-  [^Connection conn values]
-  (.createArrayOf conn "text" (into-array String values)))
-
-(defn- require-connection!
-  [connectable]
-  (when-not (connection? connectable)
-    (throw (ex-info "Session-level advisory locks require a checked-out JDBC Connection"
-                    {:type :alida.db.postgres/connection-required})))
-  connectable)
-
-(defn advisory-lock-key
-  "Return a stable signed 64-bit PostgreSQL advisory lock key for an index name."
-  [index-name]
-  (let [digest (.digest (MessageDigest/getInstance "SHA-256")
-                        (.getBytes (str "alida:index:" index-name) "UTF-8"))]
-    (.getLong (ByteBuffer/wrap digest))))
-
-(def default-max-pool-size 10)
-
 (defn datasource
-  [{:keys [jdbc_url user username password max_pool_size read_only]}]
-  (let [cfg (HikariConfig.)]
-    (.setJdbcUrl cfg jdbc_url)
-    (when (or username user)
-      (.setUsername cfg (or username user)))
-    (when password
-      (.setPassword cfg password))
-    (when read_only
-      (.setReadOnly cfg true))
-    ;; Must comfortably exceed per-run concurrency: a crawl holds one connection
-    ;; for its advisory lock plus a transaction connection plus reuse/diff queries,
-    ;; and concurrent index crawls multiply that.
-    (.setMaximumPoolSize cfg (or max_pool_size default-max-pool-size))
-    (.setPoolName cfg "alida-vector")
-    (HikariDataSource. cfg)))
-
-(defn migratus-config
-  [ds]
-  {:store :database
-   :migration-dir "migrations"
-   :db {:datasource ds}})
+  [database-cfg]
+  (core-db/datasource database-cfg pool-options))
 
 (defn migrate!
   [config]
-  (with-open [ds (datasource (:database config))]
-    (migratus/migrate (migratus-config ds))))
+  (core-db/migrate! (:database config) migration-dir pool-options))
 
 (defn rollback-migration!
   [config]
-  (with-open [ds (datasource (:database config))]
-    (migratus/rollback (migratus-config ds))))
+  (core-db/rollback-migration! (:database config) migration-dir pool-options))
 
-(defn record-event!
-  ([connectable event]
-   (record-event! connectable event jdbc-opts))
-  ([connectable {:keys [run_id index_name event_type actor details]} opts]
-   (jdbc/execute-one!
-    connectable
-    ["INSERT INTO alida_events (run_id, index_name, event_type, actor, details)
-      VALUES (?, ?, ?, ?, ?)
-      RETURNING *"
-     (run-id run_id)
-     index_name
-     event_type
-     (or actor "alida-vector")
-     (jsonb (or details {}))]
-    opts)))
+(defn- record-event!
+  [connectable event]
+  (ledger/record-event! connectable ledger-spec (set/rename-keys event {:index_name :scope})))
+
+(defn with-index-lock!
+  [connectable index-name f]
+  (try
+    (ledger/with-scope-lock! connectable ledger-spec index-name f)
+    (catch clojure.lang.ExceptionInfo e
+      ;; Matching the name leaves a lock failure raised inside f untouched.
+      (if (and (lock/locked? e) (= index-name (:lock-name (ex-data e))))
+        (throw (ex-info (str "Index is already locked: " index-name)
+                        {:type :alida.db.postgres/index-locked
+                         :index-name index-name
+                         :lock-key (:lock-key (ex-data e))}))
+        (throw e)))))
 
 (defn ensure-index!
   [connectable {:keys [name embedding]}]
@@ -175,25 +97,14 @@
   ([connectable index-cfg structural-config-hash]
    (create-run! connectable index-cfg structural-config-hash {}))
   ([connectable index-cfg structural-config-hash metadata]
-  (jdbc/with-transaction [tx connectable]
-    (ensure-index! tx index-cfg)
-    (let [run (jdbc/execute-one!
-               tx
-               ["INSERT INTO alida_runs
-                 (index_name, lifecycle_status, embedding_dimensions, structural_config_hash, metadata)
-                 VALUES (?, ?, ?, ?, ?)
-                 RETURNING *"
-                (:name index-cfg)
-                "created"
-                (get-in index-cfg [:embedding :embedding_dimensions])
-                structural-config-hash
-                (jsonb metadata)]
-               jdbc-opts)]
-      (record-event! tx {:run_id (:id run)
-                         :index_name (:index_name run)
-                         :event_type "run-created"
-                         :details {:lifecycle_status (:lifecycle_status run)}})
-      run))))
+   (jdbc/with-transaction [tx connectable]
+     (ensure-index! tx index-cfg)
+     (ledger/create-run! tx
+                         ledger-spec
+                         {:scope (:name index-cfg)
+                          :columns {:embedding_dimensions (get-in index-cfg [:embedding :embedding_dimensions])
+                                    :structural_config_hash structural-config-hash}
+                          :metadata metadata}))))
 
 (defn upsert-source!
   [connectable run source-cfg structural-config-hash {:keys [document_count error_count metadata]}]
@@ -213,7 +124,7 @@
     structural-config-hash
     (or document_count 0)
     (or error_count 0)
-    (jsonb (or metadata {}))]
+    (core-db/jsonb (or metadata {}))]
    jdbc-opts))
 
 (defn- document-params
@@ -226,7 +137,7 @@
    (:locale document)
    (:normalized_content_hash document)
    (:raw_content_hash document)
-   (jsonb {:content_type (:content_type document)
+   (core-db/jsonb {:content_type (:content_type document)
            :html_locale (:html_locale document)
            :language_source (:language_source document)
            :language_confidence (:language_confidence document)})])
@@ -274,7 +185,7 @@
      FROM alida_documents
      WHERE run_id = ?
      ORDER BY source_id, canonical_url"
-    (run-id value)]
+    (core-db/uuid-value value)]
    jdbc-opts))
 
 (def document-chunk-content-batch-size 500)
@@ -303,7 +214,7 @@
                    table-name)
               params (mapcat identity batch)]
           (jdbc/execute! connectable
-                         (into [sql] (concat params [(run-id value)]))
+                         (into [sql] (concat params [(core-db/uuid-value value)]))
                          jdbc-opts)))
       (partition-all document-chunk-content-batch-size document-keys)))))
 
@@ -326,21 +237,21 @@
          heuristic_security_findings = EXCLUDED.heuristic_security_findings,
          created_at = now()
      RETURNING *"
-    (run-id value)
-    (run-id previous-run-id)
-    (jsonb (or summary {}))
-    (jsonb (or added_urls []))
-    (jsonb (or removed_urls []))
-    (jsonb (or changed_urls []))
-    (jsonb (or moved_urls []))
-    (jsonb (or heuristic_security_findings []))]
+    (core-db/uuid-value value)
+    (core-db/uuid-value previous-run-id)
+    (core-db/jsonb (or summary {}))
+    (core-db/jsonb (or added_urls []))
+    (core-db/jsonb (or removed_urls []))
+    (core-db/jsonb (or changed_urls []))
+    (core-db/jsonb (or moved_urls []))
+    (core-db/jsonb (or heuristic_security_findings []))]
    jdbc-opts))
 
 (defn get-run-diff
   [connectable value]
   (jdbc/execute-one!
    connectable
-   ["SELECT * FROM alida_run_diffs WHERE run_id = ?" (run-id value)]
+   ["SELECT * FROM alida_run_diffs WHERE run_id = ?" (core-db/uuid-value value)]
    jdbc-opts))
 
 (defn save-deterministic-verification!
@@ -358,161 +269,13 @@
          deterministic_findings = EXCLUDED.deterministic_findings,
          created_at = now()
      RETURNING *"
-    (run-id value)
+    (core-db/uuid-value value)
     (or provider "deterministic")
     (or model "deterministic-gate")
     deterministic_verdict
-    (jsonb (or deterministic_findings []))
-    (jsonb {})]
+    (core-db/jsonb (or deterministic_findings []))
+    (core-db/jsonb {})]
    jdbc-opts))
-
-(defn save-verification!
-  [connectable value {:keys [provider model deterministic_verdict deterministic_findings llm_verdict
-                             final_verdict reasoning llm_security_findings raw_response
-                             verification_input_hash llm_result_source attestation_attestor]}]
-  (require-verdict! deterministic_verdict)
-  (when llm_verdict
-    (require-verdict! llm_verdict))
-  (when final_verdict
-    (require-verdict! final_verdict))
-  (jdbc/execute-one!
-   connectable
-    ["INSERT INTO alida_verifications
-       (run_id, provider, model, deterministic_verdict, deterministic_findings, llm_verdict,
-        final_verdict, reasoning, llm_security_findings, raw_response, verification_input_hash,
-        llm_result_source, attestation_attestor)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (run_id) DO UPDATE
-     SET provider = EXCLUDED.provider,
-         model = EXCLUDED.model,
-         deterministic_verdict = EXCLUDED.deterministic_verdict,
-         deterministic_findings = EXCLUDED.deterministic_findings,
-         llm_verdict = EXCLUDED.llm_verdict,
-         final_verdict = EXCLUDED.final_verdict,
-         reasoning = EXCLUDED.reasoning,
-         llm_security_findings = EXCLUDED.llm_security_findings,
-         raw_response = EXCLUDED.raw_response,
-         verification_input_hash = EXCLUDED.verification_input_hash,
-         llm_result_source = EXCLUDED.llm_result_source,
-         attestation_attestor = EXCLUDED.attestation_attestor,
-         created_at = now()
-     RETURNING *"
-    (run-id value)
-    provider
-    model
-    deterministic_verdict
-    (jsonb (or deterministic_findings []))
-    llm_verdict
-    final_verdict
-    reasoning
-    (jsonb (or llm_security_findings []))
-    (jsonb (or raw_response {}))
-    verification_input_hash
-    llm_result_source
-    attestation_attestor]
-   jdbc-opts))
-
-(defn get-verification
-  [connectable value]
-  (jdbc/execute-one!
-   connectable
-   ["SELECT * FROM alida_verifications WHERE run_id = ?" (run-id value)]
-   jdbc-opts))
-
-(defn find-verification-attestation
-  [connectable verification-input-hash attestors]
-  (when (seq attestors)
-    (with-connection
-      connectable
-      (fn [conn]
-        (let [attestors-array (text-array conn attestors)]
-          (decode-attestation
-           (jdbc/execute-one!
-            conn
-            ["SELECT *
-              FROM alida_verification_attestations
-              WHERE verification_input_hash = ?
-                AND attestor = ANY(?)
-              ORDER BY array_position(?, attestor), created_at DESC
-              LIMIT 1"
-             verification-input-hash
-             attestors-array
-             attestors-array]
-            jdbc-opts)))))))
-
-(defn save-verification-attestation!
-  [connectable {:keys [verification_input_hash attestor provider model prompt_policy_version
-                       deterministic_gate_version verification_input_version llm_verdict reasoning
-                       llm_findings llm_security_findings raw_response]}]
-  (require-verdict! llm_verdict)
-  (jdbc/execute-one!
-   connectable
-   ["INSERT INTO alida_verification_attestations
-       (verification_input_hash, attestor, provider, model, prompt_policy_version,
-        deterministic_gate_version, verification_input_version, llm_verdict, reasoning,
-        llm_findings, llm_security_findings, raw_response)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (verification_input_hash, attestor) DO UPDATE
-     SET provider = EXCLUDED.provider,
-         model = EXCLUDED.model,
-         prompt_policy_version = EXCLUDED.prompt_policy_version,
-         deterministic_gate_version = EXCLUDED.deterministic_gate_version,
-         verification_input_version = EXCLUDED.verification_input_version,
-         llm_verdict = EXCLUDED.llm_verdict,
-         reasoning = EXCLUDED.reasoning,
-         llm_findings = EXCLUDED.llm_findings,
-         llm_security_findings = EXCLUDED.llm_security_findings,
-         raw_response = EXCLUDED.raw_response,
-         last_used_at = now()
-     RETURNING *"
-    verification_input_hash
-    attestor
-    provider
-    model
-    (or prompt_policy_version "")
-    (or deterministic_gate_version "")
-    verification_input_version
-    llm_verdict
-    reasoning
-    (jsonb (or llm_findings []))
-    (jsonb (or llm_security_findings []))
-    (jsonb (or raw_response {}))]
-   jdbc-opts))
-
-(defn prune-unreferenced-verification-attestations!
-  [connectable references]
-  (if (seq references)
-    (with-connection
-      connectable
-      (fn [conn]
-        (let [input-hashes (text-array conn (mapv :verification_input_hash references))
-              attestors (text-array conn (mapv :attestation_attestor references))]
-          (:pruned_count
-           (jdbc/execute-one!
-            conn
-            ["WITH candidates AS (
-                SELECT *
-                FROM unnest(?::text[], ?::text[])
-                  AS candidate(verification_input_hash, attestor)
-              ),
-              deleted AS (
-                DELETE FROM alida_verification_attestations AS attestation
-                USING candidates AS candidate
-                WHERE attestation.verification_input_hash = candidate.verification_input_hash
-                  AND attestation.attestor = candidate.attestor
-                  AND NOT EXISTS (
-                    SELECT 1
-                    FROM alida_verifications AS verification
-                    WHERE verification.verification_input_hash = attestation.verification_input_hash
-                      AND verification.attestation_attestor = attestation.attestor
-                  )
-                RETURNING 1
-              )
-              SELECT count(*) AS pruned_count FROM deleted"
-             input-hashes
-             attestors]
-            jdbc-opts)))))
-    0))
 
 (defn- vector-literal
   [embedding]
@@ -558,8 +321,8 @@
                             content
                             (vector-literal embedding)
                             estimated_tokens
-                            (jsonb (or heading_path []))
-                            (jsonb (or metadata {}))])
+                            (core-db/jsonb (or heading_path []))
+                            (core-db/jsonb (or metadata {}))])
                          chunks)]
     (when (seq param-rows)
       (jdbc/execute-batch! connectable sql param-rows jdbc-opts))))
@@ -569,8 +332,6 @@
   (let [partition-name (pgvector/run-partition-name embedding-dimensions value)]
     (jdbc/execute! connectable [(format "DROP TABLE IF EXISTS %s" partition-name)])
     partition-name))
-
-(declare with-index-lock!)
 
 (defn reusable-embeddings
   ([connectable embedding-dimensions index-name embedding-fingerprint content-hashes]
@@ -583,7 +344,7 @@
   ([connectable embedding-dimensions index-name embedding-fingerprint content-hashes {:keys [candidate-run-limit]}]
    (let [content-hashes (vec (remove str/blank? (distinct content-hashes)))]
      (if (seq content-hashes)
-       (with-connection
+       (core-db/with-connection
          connectable
          (fn [conn]
            (let [table-name (pgvector/dimension-table-name embedding-dimensions)
@@ -613,7 +374,7 @@
                         embedding-dimensions
                         embedding-fingerprint
                         candidate-run-limit
-                        (text-array conn content-hashes)]
+                        (core-db/text-array conn content-hashes)]
                        jdbc-opts)]
              (into {} (map (juxt :content_hash :embedding)) rows))))
        {}))))
@@ -628,7 +389,7 @@
             COALESCE((metadata->>'embedding_disabled')::boolean, false) AS embedding_disabled
      FROM alida_runs
      WHERE id = ?"
-    (run-id value)]
+    (core-db/uuid-value value)]
    jdbc-opts))
 
 (defn get-live-run
@@ -648,50 +409,8 @@
 (defn update-run-status!
   ([connectable value lifecycle-status]
    (update-run-status! connectable value lifecycle-status nil))
-  ([connectable value lifecycle-status {:keys [error_summary verification_verdict metadata]}]
-   (require-lifecycle-status! lifecycle-status)
-   (when verification_verdict
-     (require-verdict! verification_verdict))
-   (jdbc/with-transaction [tx connectable]
-     (let [run (jdbc/execute-one!
-                tx
-                ["UPDATE alida_runs
-                  SET lifecycle_status = ?,
-                      verification_verdict = COALESCE(?, verification_verdict),
-                      error_summary = COALESCE(?, error_summary),
-                      metadata = metadata || COALESCE(?::jsonb, '{}'::jsonb),
-                      finished_at = CASE
-                        WHEN ? IN ('complete', 'error') AND finished_at IS NULL THEN now()
-                        ELSE finished_at
-                      END,
-                      activated_at = CASE
-                        WHEN ? = 'activated' THEN now()
-                        ELSE activated_at
-                      END,
-                      rejected_at = CASE
-                        WHEN ? = 'rejected' THEN now()
-                        ELSE rejected_at
-                      END
-                  WHERE id = ?
-                  RETURNING *"
-                 lifecycle-status
-                 verification_verdict
-                 error_summary
-                 (when metadata (jsonb metadata))
-                 lifecycle-status
-                 lifecycle-status
-                 lifecycle-status
-                 (run-id value)]
-                jdbc-opts)]
-       (when-not run
-         (throw (ex-info (str "Unknown run: " value) {:run-id value})))
-       (record-event! tx {:run_id (:id run)
-                          :index_name (:index_name run)
-                          :event_type "run-status-updated"
-                          :details {:lifecycle_status lifecycle-status
-                                    :verification_verdict verification_verdict
-                                    :error_summary error_summary}})
-       run))))
+  ([connectable value lifecycle-status opts]
+   (ledger/update-run-status! connectable ledger-spec value lifecycle-status opts)))
 
 (defn- require-activatable-run!
   [run {:keys [allow-caution?]}]
@@ -740,32 +459,14 @@
      FROM alida_indexes
      WHERE live_run_id = ? OR previous_live_run_id = ?
      FOR UPDATE"
-    (run-id value)
-    (run-id value)]
+    (core-db/uuid-value value)
+    (core-db/uuid-value value)]
    jdbc-opts))
 
 (defn list-runs
   ([connectable] (list-runs connectable {}))
   ([connectable {:keys [index_name limit]}]
-   (let [limit (or limit 50)]
-     (jdbc/execute!
-      connectable
-      (if index_name
-        ["SELECT id, index_name, lifecycle_status, verification_verdict,
-                 embedding_dimensions, started_at, finished_at, activated_at, rejected_at
-          FROM alida_runs
-          WHERE index_name = ?
-          ORDER BY started_at DESC
-          LIMIT ?"
-         index_name
-         limit]
-        ["SELECT id, index_name, lifecycle_status, verification_verdict,
-                 embedding_dimensions, started_at, finished_at, activated_at, rejected_at
-          FROM alida_runs
-          ORDER BY started_at DESC
-          LIMIT ?"
-         limit])
-      jdbc-opts))))
+   (ledger/list-runs connectable ledger-spec {:scope index_name :limit limit})))
 
 (defn save-report!
   [connectable value {:keys [slack_summary full_report]}]
@@ -778,7 +479,7 @@
          full_report = EXCLUDED.full_report,
          created_at = now()
      RETURNING *"
-    (run-id value)
+    (core-db/uuid-value value)
     slack_summary
     full_report]
    jdbc-opts))
@@ -787,7 +488,7 @@
   [connectable value]
   (jdbc/execute-one!
    connectable
-   ["SELECT * FROM alida_reports WHERE run_id = ?" (run-id value)]
+   ["SELECT * FROM alida_reports WHERE run_id = ?" (core-db/uuid-value value)]
    jdbc-opts))
 
 (defn- restrict-prune-candidates
@@ -804,11 +505,11 @@
                             :disabled-embeddings disabled-embeddings})
   (let [older-than (timestamp older-than)]
     (restrict-prune-candidates
-     (with-connection
+     (core-db/with-connection
        connectable
        (fn [conn]
          (let [index-names-array (when (some? index-names)
-                                   (text-array conn index-names))]
+                                   (core-db/text-array conn index-names))]
            (jdbc/execute!
             conn
             ["WITH ranked AS (
@@ -836,7 +537,7 @@
       ORDER BY index_name, started_at"
              index-names-array
              index-names-array
-             (text-array conn pruneable-lifecycle-statuses)
+             (core-db/text-array conn pruneable-lifecycle-statuses)
              keep-last
              keep-last
              older-than
@@ -892,7 +593,7 @@
                              distinct
                              vec)
              pruned-attestation-count
-             (prune-unreferenced-verification-attestations! tx references)]
+             (attestation/prune-unreferenced-attestations! tx references)]
          {:pruned (mapv (fn [run]
                           (dissoc run ::attestation-reference))
                         pruned-with-references)
@@ -918,7 +619,7 @@
 
 (defn search-live-chunks
   [connectable embedding-dimensions query-embedding {:keys [index_names limit]}]
-  (with-connection
+  (core-db/with-connection
     connectable
     (fn [conn]
       (let [view-name (pgvector/live-view-name embedding-dimensions)
@@ -939,7 +640,7 @@
              view-name)
             query-vector
             query-vector
-            (text-array conn index_names)
+            (core-db/text-array conn index_names)
             query-vector
             limit]
            [(format
@@ -977,7 +678,7 @@
        table-name)
       query-vector
       query-vector
-      (run-id value)
+      (core-db/uuid-value value)
       query-vector
       (search-limit limit)]
      jdbc-opts)))
@@ -1064,67 +765,7 @@
                          :details {:old_live_run_id (:live_run_id index-row)
                                    :new_live_run_id (:previous_live_run_id index-row)}}))))
 
-(defn try-index-lock!
-  [connectable index-name]
-  (:acquired
-   (jdbc/execute-one!
-    (require-connection! connectable)
-    ["SELECT pg_try_advisory_lock(?) AS acquired" (advisory-lock-key index-name)]
-    jdbc-opts)))
-
-(defn unlock-index!
-  [connectable index-name]
-  (:released
-   (jdbc/execute-one!
-    (require-connection! connectable)
-    ["SELECT pg_advisory_unlock(?) AS released" (advisory-lock-key index-name)]
-    jdbc-opts)))
-
-(defn with-index-lock!
-  [connectable index-name f]
-  (with-connection connectable
-    (fn [conn]
-      (if (try-index-lock! conn index-name)
-        (try
-          (f)
-          (finally
-            (unlock-index! conn index-name)))
-        (throw (ex-info (str "Index is already locked: " index-name)
-                        {:type :alida.db.postgres/index-locked
-                         :index-name index-name
-                         :lock-key (advisory-lock-key index-name)}))))))
-
 (defn reconcile-orphaned-runs!
   ([connectable] (reconcile-orphaned-runs! connectable {}))
-  ([connectable {:keys [stale-after-minutes]}]
-   (let [stale-after-minutes (or stale-after-minutes default-stale-run-timeout-minutes)
-         candidates (jdbc/execute!
-                     connectable
-                     ["SELECT *
-                              , started_at < now() - (? * interval '1 minute') AS stale
-                       FROM alida_runs
-                       WHERE lifecycle_status IN ('created', 'crawling', 'embedding', 'verifying')
-                       ORDER BY started_at"
-                      stale-after-minutes]
-                     jdbc-opts)]
-     (reduce
-      (fn [reconciled run]
-        (let [stale? (:stale run)]
-          (try
-            (with-index-lock!
-              connectable
-              (:index_name run)
-              #(if (or stale? (not= "created" (:lifecycle_status run)))
-                 (conj reconciled
-                       (update-run-status!
-                        connectable
-                        (:id run)
-                        "error"
-                        {:error_summary "Marked as orphaned after startup reconciliation"}))
-                 reconciled))
-            (catch Exception e
-              (if (= :alida.db.postgres/index-locked (:type (ex-data e)))
-                reconciled
-                (throw e))))))
-      []
-      candidates))))
+  ([connectable opts]
+   (ledger/reconcile-orphaned-runs! connectable ledger-spec opts)))

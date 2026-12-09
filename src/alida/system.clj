@@ -1,22 +1,18 @@
 (ns alida.system
   (:require [alida.config :as config]
-            [com.brunobonacci.mulog :as u]
+            [alida.core.system :as core-system]
             [integrant.core :as ig]))
+
+(def event-names
+  "Deployed log queries and alerts match these mulog event names."
+  {:retry {:namespace "alida.retry"}
+   :verify {:namespace "alida.crawl" :prefix "verification-"}})
 
 (defn system-config
   [config-path]
-  {:alida/config {:path config-path}
-   :alida/log {:type :console-json}})
+  (assoc (core-system/system-config config-path config/load-config)
+         :alida/event-names event-names))
 
-(defmethod ig/init-key :alida/config
-  [_ {:keys [path]}]
-  (config/load-config path))
-
-(defmethod ig/init-key :alida/log
-  [_ opts]
-  (u/start-publisher! opts))
-
-(defmethod ig/halt-key! :alida/log
-  [_ stop-publisher!]
-  (when stop-publisher!
-    (stop-publisher!)))
+(defmethod ig/init-key :alida/event-names
+  [_ names]
+  names)

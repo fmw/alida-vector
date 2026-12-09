@@ -1,5 +1,6 @@
 (ns alida.config-test
   (:require [alida.config :as config]
+            [alida.core.config :as core-config]
             [clj-yaml.core]
             [clojure.test :refer [deftest is testing]]))
 
@@ -120,16 +121,16 @@
 
 (deftest structural-hash-redacts-secrets
   (testing "secret values do not change the structural hash"
-    (is (= (config/structural-config-hash (assoc-in valid-config [:verification :api_key] "a"))
-           (config/structural-config-hash (assoc-in valid-config [:verification :api_key] "b"))))))
+    (is (= (core-config/structural-config-hash (assoc-in valid-config [:verification :api_key] "a"))
+           (core-config/structural-config-hash (assoc-in valid-config [:verification :api_key] "b"))))))
 
 (deftest structural-hash-keeps-token-limit-settings
   (testing "non-secret token limit fields remain structural"
-    (is (not= (config/structural-config-hash (assoc-in valid-config [:indexes 0 :chunking :max_tokens] 5000))
-              (config/structural-config-hash (assoc-in valid-config [:indexes 0 :chunking :max_tokens] 6000)))))
+    (is (not= (core-config/structural-config-hash (assoc-in valid-config [:indexes 0 :chunking :max_tokens] 5000))
+              (core-config/structural-config-hash (assoc-in valid-config [:indexes 0 :chunking :max_tokens] 6000)))))
   (testing "credentials_path is treated as configuration, not a resolved secret value"
-    (is (not= (config/structural-config-hash (assoc-in valid-config [:indexes 0 :embedding :credentials_path] "/tmp/a.json"))
-              (config/structural-config-hash (assoc-in valid-config [:indexes 0 :embedding :credentials_path] "/tmp/b.json"))))))
+    (is (not= (core-config/structural-config-hash (assoc-in valid-config [:indexes 0 :embedding :credentials_path] "/tmp/a.json"))
+              (core-config/structural-config-hash (assoc-in valid-config [:indexes 0 :embedding :credentials_path] "/tmp/b.json"))))))
 
 (deftest notification-label-loads
   (is (= "staging" (get-in (load-from-map valid-config) [:notifications :label]))))
@@ -146,11 +147,11 @@
                                         [:verification :attestations]
                                         attestations))]
     (is (= attestations (get-in loaded [:verification :attestations])))
-    (is (= (config/structural-config-hash
+    (is (= (core-config/structural-config-hash
             (assoc-in valid-config
                       [:verification :attestations :trusted_sources]
                       [(assoc (first (:trusted_sources attestations)) :password "first")]))
-           (config/structural-config-hash
+           (core-config/structural-config-hash
             (assoc-in valid-config
                       [:verification :attestations :trusted_sources]
                       [(assoc (first (:trusted_sources attestations)) :password "second")]))))))

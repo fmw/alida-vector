@@ -1,11 +1,14 @@
 (ns alida.integration.postgres-test
   (:require [alida.config :as config]
+            [alida.core.attestation :as attestation]
+            [alida.core.ledger :as ledger]
+            [alida.core.llm :as llm]
+            [alida.core.verdict :as verdict]
             [alida.crawl :as crawl]
             [alida.db.postgres :as db]
             [alida.embed :as embed]
             [alida.source.local]
             [alida.vector.pgvector :as pgvector]
-            [alida.verify :as verify]
             [clojure.data.json :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -196,8 +199,9 @@
   (let [result (with-temp-database
                  (fn [db-config ds]
                    (db/migrate! {:database db-config})
-                   (db/save-verification-attestation!
+                   (attestation/save-attestation!
                     ds
+                    verdict/default-scale
                     {:verification_input_hash "input-hash"
                      :attestor "candidate"
                      :provider "openai"
@@ -210,8 +214,9 @@
                      :llm_findings [{:type "possible-issue"}]
                      :llm_security_findings []
                      :raw_response {:verdict "caution"}})
-                   (db/save-verification-attestation!
+                   (attestation/save-attestation!
                     ds
+                    verdict/default-scale
                     {:verification_input_hash "input-hash"
                      :attestor "pre-production"
                      :provider "openai"
@@ -224,11 +229,11 @@
                      :llm_findings []
                      :llm_security_findings []
                      :raw_response {:verdict "pass"}})
-                   {:preferred (db/find-verification-attestation
+                   {:preferred (attestation/find-attestation
                                 ds
                                 "input-hash"
                                 ["pre-production" "candidate"])
-                    :candidate (db/find-verification-attestation
+                    :candidate (attestation/find-attestation
                                 ds
                                 "input-hash"
                                 ["candidate"])}))]
@@ -254,7 +259,7 @@
                                  :llm_verdict "pass"
                                  :reasoning "Verified"
                                  :raw_response {:verdict "pass"}}]
-                     (db/save-verification-attestation! ds record)
+                     (attestation/save-attestation! ds verdict/default-scale record)
                      (jdbc/execute! ds
                                     ["UPDATE alida_verification_attestations
                                       SET created_at = TIMESTAMPTZ '2000-01-01 00:00:00+00',
@@ -262,7 +267,7 @@
                                       WHERE verification_input_hash = ? AND attestor = ?"
                                      (:verification_input_hash record)
                                      (:attestor record)])
-                     (db/save-verification-attestation! ds record)
+                     (attestation/save-attestation! ds verdict/default-scale record)
                      (jdbc/execute-one!
                       ds
                       ["SELECT created_at = TIMESTAMPTZ '2000-01-01 00:00:00+00'
@@ -374,11 +379,11 @@
                                            :body "ok"})))]
                      (with-redefs [embed/embed-batch (fn [_ _ texts]
                                                        (mapv (fn [_] (zero-vector 1536)) texts))
-                                   verify/complete passing-verification]
+                                   llm/complete passing-verification]
                        (let [summary (crawl/crawl-index! sys ds test-index)]
                          {:summary summary
                           :run (db/get-run ds (:run_id summary))
-                          :verification (db/get-verification ds (:run_id summary))
+                          :verification (ledger/get-verification ds (:run_id summary))
                           :report (db/get-report ds (:run_id summary))
                           :sources (jdbc/execute!
                                     ds
@@ -450,13 +455,13 @@
                                        false)]
                      (with-redefs [embed/embed-batch (fn [_ _ texts]
                                                        (mapv (fn [_] (zero-vector 1536)) texts))
-                                   verify/complete (fn [& _]
+                                   llm/complete (fn [& _]
                                                      (throw (ex-info "LLM verifier should not be called"
                                                                      {:type :test/unexpected-llm-call})))]
                        (let [summary (crawl/crawl-index! sys ds test-index)]
                          {:summary summary
                           :run (db/get-run ds (:run_id summary))
-                          :verification (db/get-verification ds (:run_id summary))})))))]
+                          :verification (ledger/get-verification ds (:run_id summary))})))))]
     (if (= :skipped result)
       (is true "Skipping Postgres integration test; ALIDA_TEST_DATABASE_URL is not set.")
       (testing "disabled LLM verification caps the final verdict at caution"
@@ -489,15 +494,15 @@
                          provider-calls (atom 0)]
                      (with-redefs [embed/embed-batch (fn [_ _ texts]
                                                        (mapv (fn [_] (zero-vector 1536)) texts))
-                                   verify/complete (fn [& args]
+                                   llm/complete (fn [& args]
                                                      (swap! provider-calls inc)
                                                      (apply passing-verification args))]
                        (let [first-summary (crawl/crawl-index! sys ds test-index)
                              _ (db/activate-run! ds (:run_id first-summary))
                              second-summary (crawl/crawl-index! sys ds test-index)
                              third-summary (crawl/crawl-index! sys ds test-index)
-                             second-verification (db/get-verification ds (:run_id second-summary))
-                             third-verification (db/get-verification ds (:run_id third-summary))]
+                             second-verification (ledger/get-verification ds (:run_id second-summary))
+                             third-verification (ledger/get-verification ds (:run_id third-summary))]
                          {:provider-calls @provider-calls
                           :second-verification second-verification
                           :third-verification third-verification
@@ -536,7 +541,7 @@
                                         "pre-production")]
               (with-redefs [embed/embed-batch (fn [_ _ texts]
                                                 (mapv (fn [_] (zero-vector 1536)) texts))
-                            verify/complete passing-verification]
+                            llm/complete passing-verification]
                 (let [trusted-summary (crawl/crawl-index! trusted-sys trusted-ds test-index)]
                   (with-temp-database
                     (fn [candidate-db-config candidate-ds]
@@ -550,17 +555,17 @@
                                            [:alida/config :verification :attestations]
                                            {:attestor "candidate"
                                             :trusted_sources [trusted-source]})]
-                        (with-redefs [verify/complete
+                        (with-redefs [llm/complete
                                       (fn [& _]
                                         (throw (ex-info "trusted input should skip the provider" {})))]
                           (let [candidate-summary (crawl/crawl-index! candidate-sys
                                                                       candidate-ds
                                                                       test-index)
-                                verification (db/get-verification
+                                verification (ledger/get-verification
                                               candidate-ds
                                               (:run_id candidate-summary))]
                             {:trusted-hash (:verification_input_hash
-                                           (db/get-verification trusted-ds
+                                           (ledger/get-verification trusted-ds
                                                                 (:run_id trusted-summary)))
                              :candidate-hash (:verification_input_hash verification)
                              :source (:llm_result_source verification)
@@ -593,7 +598,7 @@
                      (with-redefs [embed/embed-batch (fn [_ _ texts]
                                                        (swap! embedded-texts conj (vec texts))
                                                        (mapv (fn [_] (zero-vector 1536)) texts))
-                                   verify/complete passing-verification]
+                                   llm/complete passing-verification]
                        (let [first-summary (crawl/crawl-index! sys ds test-index)
                              second-summary (crawl/crawl-index! sys ds test-index)]
                          {:first-summary first-summary
@@ -633,7 +638,7 @@
                          sys (test-system test-index)]
                      (with-redefs [embed/embed-batch (fn [_ _ texts]
                                                        (mapv (fn [_] (zero-vector 1536)) texts))
-                                   verify/complete passing-verification]
+                                   llm/complete passing-verification]
                        (let [first-summary (crawl/crawl-index! sys ds test-index)]
                          (db/update-run-status! ds (:run_id first-summary) "complete" {:verification_verdict "pass"})
                          (db/activate-run! ds (:run_id first-summary))
@@ -685,7 +690,7 @@
                      (with-redefs [embed/embed-batch (fn [_ _ texts]
                                                        (swap! embedded-texts conj (vec texts))
                                                        (mapv (fn [_] (zero-vector 1536)) texts))
-                                   verify/complete passing-verification]
+                                   llm/complete passing-verification]
                        (let [first-summary (crawl/crawl-index! sys ds base-index)
                              second-summary (crawl/crawl-index! sys ds changed-index)]
                          {:first-summary first-summary
@@ -864,8 +869,9 @@
                          retained (db/create-run! ds index-cfg "hash-1")]
                      (doseq [[run input-hash] [[prunable "prunable-input"]
                                                [retained "retained-input"]]]
-                       (db/save-verification!
+                       (ledger/save-verification!
                         ds
+                        db/ledger-spec
                         (:id run)
                         {:provider "openai"
                          :model "gpt-test"
@@ -875,16 +881,18 @@
                          :verification_input_hash input-hash
                          :llm_result_source "provider"
                          :attestation_attestor "candidate"})
-                       (db/save-verification-attestation!
+                       (attestation/save-attestation!
                         ds
+                        verdict/default-scale
                         {:verification_input_hash input-hash
                          :attestor "candidate"
                          :provider "openai"
                          :model "gpt-test"
                          :verification_input_version "2"
                          :llm_verdict "pass"}))
-                     (db/save-verification-attestation!
+                     (attestation/save-attestation!
                       ds
+                      verdict/default-scale
                       {:verification_input_hash "unrelated-orphan"
                        :attestor "candidate"
                        :provider "openai"

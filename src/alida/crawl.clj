@@ -1,15 +1,14 @@
 (ns alida.crawl
-  (:require [alida.attestation :as attestation]
-            [alida.chunk :as chunk]
+  (:require [alida.chunk :as chunk]
+            [alida.core.notify.slack :as slack]
+            [alida.core.verify :as core-verify]
             [alida.db.postgres :as db]
             [alida.diff :as diff]
             [alida.embed :as embed]
             [alida.extract.html :as html]
             [alida.extract.text :as extract-text]
             [alida.lang :as lang]
-            [alida.notify.slack :as slack]
             [alida.report :as report]
-            [alida.retry :as retry]
             [alida.run :as run]
             [alida.source :as source]
             [alida.vector.pgvector :as pgvector]
@@ -698,104 +697,6 @@
   [verification-cfg]
   (not= false (:enabled verification-cfg)))
 
-(defn- wait-between-verification-prompts!
-  [sys verification-cfg]
-  (let [delay-ms (or (:inter_prompt_delay_ms verification-cfg)
-                     verify/default-inter-prompt-delay-ms)]
-    (when (pos? delay-ms)
-      (retry/sleep! sys delay-ms))))
-
-(defn- maybe-synthesize-prose!
-  [sys verification-cfg run results combined]
-  (if (or (verify/prose-summary-current? combined)
-          (not (verify/prose-synthesis-needed? combined results)))
-    combined
-    (do
-      (wait-between-verification-prompts! sys verification-cfg)
-      (u/log ::verification-prose-summary-start
-             :index-name (:index_name run)
-             :run-id (:id run)
-             :batch-count (count results))
-      (try
-        (let [synthesis-result
-              (verify/complete-with-retries
-               sys
-               verification-cfg
-               {:system-prompt verify/prose-summary-system-prompt}
-               (verify/build-prose-summary-prompt results))
-              synthesized (verify/apply-prose-summary combined results synthesis-result)
-              accepted? (verify/prose-summary-current? synthesized)]
-          (u/log ::verification-prose-summary-complete
-                 :index-name (:index_name run)
-                 :run-id (:id run)
-                 :accepted accepted?)
-          synthesized)
-        (catch Exception e
-          (u/log ::verification-prose-summary-failed
-                 :index-name (:index_name run)
-                 :run-id (:id run)
-                 :message (ex-message e)
-                 :type (:type (ex-data e)))
-          combined)))))
-
-(defn- maybe-synthesize-cached-prose!
-  [sys verification-cfg run result]
-  (if (verify/prose-summary-current? result)
-    result
-    (try
-      (if-let [raw-batches (seq (get-in result [:raw_response :batches]))]
-        (let [results (mapv verify/parse-structured-verdict raw-batches)]
-          (maybe-synthesize-prose! sys verification-cfg run results result))
-        result)
-      (catch Exception e
-        (u/log ::verification-cached-prose-summary-skipped
-               :index-name (:index_name run)
-               :run-id (:id run)
-               :message (ex-message e)
-               :type (:type (ex-data e)))
-        result))))
-
-(defn- complete-llm-verification!
-  [sys verification-cfg run prompts]
-  (let [results (mapv (fn [index prompt]
-                        (when (pos? index)
-                          (wait-between-verification-prompts! sys verification-cfg))
-                        (u/log ::verification-prompt-start
-                               :index-name (:index_name run)
-                               :run-id (:id run)
-                               :prompt-number (inc index)
-                               :prompt-count (count prompts))
-                        (verify/complete-with-retries sys verification-cfg prompt))
-                      (range)
-                      prompts)
-        combined (verify/combine-batch-results results)]
-    (maybe-synthesize-prose! sys verification-cfg run results combined)))
-
-(defn- resolve-llm-verification!
-  [sys ds verification-cfg run prompts]
-  (let [verification-input-hash (verify/verification-input-hash verification-cfg prompts)]
-    (if-let [cached (attestation/find-result ds verification-cfg verification-input-hash)]
-      (let [cached (if (= "cache" (:source cached))
-                     (update cached
-                             :llm-result
-                             #(maybe-synthesize-cached-prose!
-                               sys verification-cfg run %))
-                     cached)]
-        (u/log ::verification-attestation-reused
-               :index-name (:index_name run)
-               :run-id (:id run)
-               :verification-input-hash verification-input-hash
-               :llm-result-source (:source cached)
-               :attestor (:attestor cached))
-        (assoc cached :verification-input-hash verification-input-hash))
-      (let [llm-result (complete-llm-verification! sys verification-cfg run prompts)
-            local-attestor (when (attestation/enabled? verification-cfg)
-                             (attestation/attestor verification-cfg))]
-        {:llm-result llm-result
-         :verification-input-hash verification-input-hash
-         :source "provider"
-         :attestor local-attestor}))))
-
 (defn- notification-label
   [sys]
   (not-empty (str/trim (or (get-in sys [:alida/config :notifications :label]) ""))))
@@ -803,6 +704,8 @@
 (defn- verify-run!
   [sys ds run run-diff deterministic-verification source-results]
   (let [verification-cfg (:verification (:alida/config sys))
+        log-fields {:index-name (:index_name run)
+                    :run-id (:id run)}
         llm-details (when (llm-verification-enabled? verification-cfg)
                       (let [documents (verification-documents source-results run-diff)
                             changes-by-document (previous-content-changes ds
@@ -821,56 +724,23 @@
                                :run-id (:id run)
                                :prompt-count (count prompts)
                                :deterministic-verdict (:deterministic_verdict deterministic-verification))
-                        (resolve-llm-verification! sys ds verification-cfg run prompts)))
-        llm-result (:llm-result llm-details)
-        _ (if llm-result
-            (u/log ::verification-complete
-                   :index-name (:index_name run)
-                   :run-id (:id run)
-                   :llm-verdict (:verdict llm-result))
-            (u/log ::verification-disabled
-                   :index-name (:index_name run)
-                   :run-id (:id run)))
-        final-verdict (if llm-result
-                        (verify/strictest-verdict
-                         (:deterministic_verdict deterministic-verification)
-                         (:verdict llm-result))
-                        ;; With LLM verification disabled, the gate is incomplete:
-                        ;; the deterministic checks ran but no LLM review did. Such
-                        ;; a run must not earn an auto-activating "pass", so cap it
-                        ;; at "caution" (still activatable manually with --allow-caution).
-                        (verify/strictest-verdict
-                         (:deterministic_verdict deterministic-verification)
-                         "caution"))
-        verification (merge
-                      {:provider (if llm-result (:provider verification-cfg) "disabled")
-                       :model (if llm-result (verify/verifier-model verification-cfg) "llm-verification-disabled")
-                       :deterministic_verdict (:deterministic_verdict deterministic-verification)
-                       :deterministic_findings (:deterministic_findings deterministic-verification)
-                       :final_verdict final-verdict
-                       :reasoning (if llm-result
-                                    (:reasoning llm-result)
-                                    "LLM verification was disabled by config.")
-                       :raw_response (if llm-result
-                                       (:raw_response llm-result)
-                                       {:llm_verification_enabled false})}
-                      (when llm-result
-                        {:llm_verdict (:verdict llm-result)
-                         :llm_security_findings (:security_findings llm-result)
-                         :verification_input_hash (:verification-input-hash llm-details)
-                         :llm_result_source (:source llm-details)
-                         :attestation_attestor (:attestor llm-details)}))]
-    (db/save-verification! ds (:id run) verification)
-    ;; Persist the per-run reference before the reusable row. Pruning can then
-    ;; either see the reference and retain the attestation, or run first and let
-    ;; this write recreate it. This avoids an unreferenced window between the
-    ;; two writes during a concurrent crawl and prune.
-    (when (contains? #{"cache" "provider"} (:source llm-details))
-      (attestation/save-result! ds
-                                verification-cfg
-                                (:verification-input-hash llm-details)
-                                llm-result))
-    verification))
+                        (core-verify/resolve-llm-verification!
+                         sys ds verification-cfg verify/policy log-fields prompts)))]
+    (if-let [llm-result (:llm-result llm-details)]
+      (u/log ::verification-complete
+             :index-name (:index_name run)
+             :run-id (:id run)
+             :llm-verdict (:verdict llm-result))
+      (u/log ::verification-disabled
+             :index-name (:index_name run)
+             :run-id (:id run)))
+    (core-verify/record-verification! ds
+                                      db/ledger-spec
+                                      verification-cfg
+                                      verify/policy
+                                      (:id run)
+                                      deterministic-verification
+                                      llm-details)))
 
 (defn- failure-metadata
   [e]
@@ -1107,6 +977,8 @@
 
 (defn crawl!
   [sys ds {:keys [index-name]}]
+  (core-verify/require-policy! verify/policy)
+  (core-verify/require-ledger-scale! verify/policy db/ledger-spec)
   (db/reconcile-orphaned-runs! ds)
   (let [indexes (run/selected-indexes sys index-name)]
     (apply-retention!

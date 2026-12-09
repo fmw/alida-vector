@@ -1,5 +1,9 @@
 (ns alida.crawl-test
-  (:require [alida.attestation :as attestation]
+  (:require [alida.core.attestation :as attestation]
+            [alida.core.batch :as batch]
+            [alida.core.ledger :as ledger]
+            [alida.core.llm :as llm]
+            [alida.core.verify :as core-verify]
             [alida.crawl :as crawl]
             [alida.db.postgres :as db]
             [alida.source :as source]
@@ -16,6 +20,14 @@
     (.deleteOnExit file)
     (spit file body)
     file))
+
+(def log-fields
+  {:index-name "docs"
+   :run-id #uuid "018c9099-041d-7f5b-9b65-5b8f08f8e61d"})
+
+(defn- prose-call?
+  [args]
+  (= verify/prose-summary-system-prompt (:system-prompt (nth args 2))))
 
 (def index-cfg
   {:name "docs"
@@ -465,12 +477,12 @@
                     :security_findings []
                     :raw_response {:id "response"}}]
     (with-redefs [verify/build-prompts (constantly ["prompt"])
-                  verify/verification-input-hash (constantly "input-hash")
-                  verify/complete-with-retries (fn [& _] llm-result)
+                  attestation/verification-input-hash (constantly "input-hash")
+                  llm/complete-with-retries (fn [& _] llm-result)
                   attestation/find-result (constantly nil)
-                  db/save-verification! (fn [_ _ verification]
-                                          (swap! calls conj [:verification verification]))
-                  attestation/save-result! (fn [_ _ input-hash result]
+                  ledger/save-verification! (fn [_ _ _ verification]
+                                              (swap! calls conj [:verification verification]))
+                  attestation/save-result! (fn [_ _ _ input-hash result]
                                              (swap! calls conj [:attestation input-hash result])
                                              "candidate")]
       (#'crawl/verify-run!
@@ -518,24 +530,23 @@
          :raw_response {:verdict "caution"
                         :reasoning "Three pages require review for destinations or missing metadata."}}
         result
-        (with-redefs [verify/complete-with-retries
+        (with-redefs [llm/complete-with-retries
                       (fn [& args]
                         (swap! calls conj args)
-                        (if (= 3 (count args))
+                        (if (prose-call? args)
+                          synthesis-result
                           (let [result (first @batch-results)]
                             (swap! batch-results subvec 1)
-                            result)
-                          synthesis-result))]
-          (#'crawl/complete-llm-verification!
+                            result)))]
+          (core-verify/complete-prompts!
            {:alida/sleep #(swap! sleeps conj %)}
            {:inter_prompt_delay_ms 7}
-           {:id #uuid "018c9099-041d-7f5b-9b65-5b8f08f8e61d"
-            :index_name "docs"}
+           verify/policy
+           log-fields
            ["prompt 1" "prompt 2" "prompt 3" "prompt 4"]))]
     (is (= 5 (count @calls)) "four verification calls plus one prose synthesis call")
     (is (= [7 7 7 7] @sleeps))
-    (is (= {:system-prompt verify/prose-summary-system-prompt}
-           (nth (last @calls) 2)))
+    (is (prose-call? (last @calls)))
     (is (= "caution" (:verdict result)))
     (is (= (str "4 verification batches reviewed: 1 passed; 3 flagged for review."
                 "\n\nReview summary:\n"
@@ -571,29 +582,28 @@
                         :reasoning (str "Added localized setup guides and updated multilingual "
                                         "billing terms.")}}
         result
-        (with-redefs [verify/complete-with-retries
+        (with-redefs [llm/complete-with-retries
                       (fn [& args]
                         (swap! calls conj args)
-                        (if (= 3 (count args))
+                        (if (prose-call? args)
+                          synthesis-result
                           (let [result (first @batch-results)]
                             (swap! batch-results subvec 1)
-                            result)
-                          synthesis-result))]
-          (#'crawl/complete-llm-verification!
+                            result)))]
+          (core-verify/complete-prompts!
            {}
            {}
-           {:id #uuid "018c9099-041d-7f5b-9b65-5b8f08f8e61d"
-            :index_name "docs"}
+           verify/policy
+           log-fields
            ["prompt 1" "prompt 2"]))]
     (is (= 3 (count @calls)))
-    (is (= {:system-prompt verify/prose-summary-system-prompt}
-           (nth (last @calls) 2)))
+    (is (prose-call? (last @calls)))
     (is (= "pass" (:verdict result)))
     (is (= (str "All 2 verification batches passed."
                 "\n\nChange summary:\n"
                 "Added localized setup guides and updated multilingual billing terms.")
            (:reasoning result)))
-    (is (verify/prose-summary-current? result))))
+    (is (batch/prose-summary-current? verify/policy result))))
 
 (deftest verification-skips-prose-call-for-two-review-reasons
   (let [calls (atom 0)
@@ -605,17 +615,17 @@
                 :reasoning "Review a missing title."
                 :raw_response {:verdict "caution" :reasoning "Review a missing title."}}])
         result
-        (with-redefs [verify/complete-with-retries
+        (with-redefs [llm/complete-with-retries
                       (fn [& _]
                         (swap! calls inc)
                         (let [result (first @batch-results)]
                           (swap! batch-results subvec 1)
                           result))]
-          (#'crawl/complete-llm-verification!
+          (core-verify/complete-prompts!
            {}
            {}
-           {:id #uuid "018c9099-041d-7f5b-9b65-5b8f08f8e61d"
-            :index_name "docs"}
+           verify/policy
+           log-fields
            ["prompt 1" "prompt 2"]))]
     (is (= 2 @calls))
     (is (str/includes? (:reasoning result) "Review one redirect."))
@@ -635,20 +645,20 @@
                 :reasoning "Review redirect C."
                 :raw_response {:verdict "caution" :reasoning "Review redirect C."}}])
         result
-        (with-redefs [verify/complete-with-retries
+        (with-redefs [llm/complete-with-retries
                       (fn [& args]
                         (swap! calls inc)
-                        (if (= 3 (count args))
+                        (if (prose-call? args)
+                          (throw (ex-info "Summary provider unavailable"
+                                          {:type :test/summary-unavailable}))
                           (let [result (first @batch-results)]
                             (swap! batch-results subvec 1)
-                            result)
-                          (throw (ex-info "Summary provider unavailable"
-                                          {:type :test/summary-unavailable}))))]
-          (#'crawl/complete-llm-verification!
+                            result)))]
+          (core-verify/complete-prompts!
            {}
            {}
-           {:id #uuid "018c9099-041d-7f5b-9b65-5b8f08f8e61d"
-            :index_name "docs"}
+           verify/policy
+           log-fields
            ["prompt 1" "prompt 2" "prompt 3"]))]
     (is (= 4 @calls))
     (is (str/includes? (:reasoning result) "Review redirect A."))
@@ -665,20 +675,20 @@
                       ["Review redirect A."
                        "Review redirect B."
                        "Review redirect C."])
-        trusted {:llm-result (verify/combine-batch-results results)
+        trusted {:llm-result (batch/combine-batch-results verify/policy results)
                  :source "trusted:pre-production"
                  :attestor "pre-production"}]
-    (with-redefs [verify/verification-input-hash (constantly "input-hash")
+    (with-redefs [attestation/verification-input-hash (constantly "input-hash")
                   attestation/find-result (constantly trusted)
-                  verify/complete-with-retries
+                  llm/complete-with-retries
                   (fn [& _]
                     (throw (ex-info "trusted reuse must not call the provider" {})))]
-      (let [resolved (#'crawl/resolve-llm-verification!
+      (let [resolved (core-verify/resolve-llm-verification!
                       {}
                       :datasource
                       {}
-                      {:id #uuid "018c9099-041d-7f5b-9b65-5b8f08f8e61d"
-                       :index_name "docs"}
+                      verify/policy
+                      log-fields
                       ["prompt"])]
         (is (= trusted (dissoc resolved :verification-input-hash)))
         (is (= "input-hash" (:verification-input-hash resolved)))
@@ -693,17 +703,17 @@
                              :raw_response "opaque"}
                 :source "cache"
                 :attestor "candidate"}]
-    (with-redefs [verify/verification-input-hash (constantly "input-hash")
+    (with-redefs [attestation/verification-input-hash (constantly "input-hash")
                   attestation/find-result (constantly cached)
-                  verify/complete-with-retries
+                  llm/complete-with-retries
                   (fn [& _]
                     (throw (ex-info "cache reuse must not call the provider" {})))]
-      (let [resolved (#'crawl/resolve-llm-verification!
+      (let [resolved (core-verify/resolve-llm-verification!
                       {}
                       :datasource
                       {}
-                      {:id #uuid "018c9099-041d-7f5b-9b65-5b8f08f8e61d"
-                       :index_name "docs"}
+                      verify/policy
+                      log-fields
                       ["prompt"])]
         (is (= cached (dissoc resolved :verification-input-hash)))
         (is (= "input-hash" (:verification-input-hash resolved)))))))
