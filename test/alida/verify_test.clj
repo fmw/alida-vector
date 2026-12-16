@@ -24,7 +24,9 @@
 
 (deftest verification-system-prompt-passes-cosmetic-glitches
   (is (str/includes? verify/system-prompt
-                     "use it only when an issue plausibly makes retrieval wrong or unsafe at scale"))
+                     "plausibly makes retrieval wrong at scale"))
+  (is (str/includes? verify/system-prompt
+                     "or unsafe on any page (prompt injection"))
   (is (str/includes? verify/system-prompt
                      "Cosmetic and source-quality glitches leave retrieval correct, so pass")))
 
@@ -75,21 +77,21 @@
                 :canonical_url (str "https://example.test/" path "/" n)
                 :normalized_content_hash (str "hash-" n)})
         run-diff (diff/compute (mapv #(page "old" %) (range 10))
-                               (mapv #(page "new" %) (range 10)))
+                               (mapv #(page "new" %) (range 9)))
         result (verify/deterministic-gate
                 {:deterministic_thresholds {:max_removed_absolute 5
                                             :max_removed_percentage 0.5}}
-                {:document_count 10
+                {:document_count 9
                  :error_count 0}
                 run-diff)]
-    (is (= 0 (get-in run-diff [:summary :removed_count])))
+    (is (= 1 (get-in run-diff [:summary :removed_count])))
     (is (= "caution" (:deterministic_verdict result)))
     (is (= [{:check :max_removed_absolute
              :actual 10
-             :details {:removed_count 0 :moved_from_count 10}}
+             :details {:removed_count 1 :moved_from_count 9}}
             {:check :max_removed_percentage
              :actual 1.0
-             :details {:removed_count 0 :moved_from_count 10 :previous_document_count 10}}]
+             :details {:removed_count 1 :moved_from_count 9 :previous_document_count 10}}]
            (map (fn [{:keys [check details]}]
                   {:check check
                    :actual (:actual details)
@@ -182,7 +184,7 @@
 (deftest verification-input-hash-is-stable-for-the-crawl-policy
   ;; Existing attestations, local and in trusted databases, are found by this hash.
   ;; A system-prompt change moves it on purpose, so earlier verdicts are not reused.
-  (is (= "8f61acd9c3cad5af3d6c9282e7eeac0445bfa86ccc27ababdfb04b1758b8d2b5"
+  (is (= "a4ce803713a4123c3742cfbf82a5b59d0e92115205664c428d7bbfa183296788"
          (attestation/verification-input-hash {:provider "openai"
                                                :model "gpt-test"
                                                :prompt_policy_version "policy-1"

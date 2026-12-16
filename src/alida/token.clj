@@ -34,7 +34,7 @@
   ["Januar" "Jänner" "Februar" "Feber" "März" "April" "Mai" "Juni" "Juli" "August"
    "September" "Oktober" "November" "Dezember"])
 
-;; German writes the day of a date as an ordinal ("10. August 2026"), so a day number
+;; German writes the day of a date as an ordinal ("14. Mai 2031"), so a day number
 ;; followed by a month name is not a sentence end.
 (def sentence-pattern
   (re-pattern (str "(?<=[.!?])(?!(?<=\\b\\d{1,2}\\.)\\s++(?:"

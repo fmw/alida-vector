@@ -9,10 +9,11 @@
   in the reasoning. The new system prompt changes every verification input
   hash, so earlier attestations are not reused.
 - Report a moved URL only under `moved_urls`, no longer also under
-  `added_urls` and, for its previous URL, `removed_urls`. The removal
-  thresholds of the deterministic gate still count moved pages, so a mass
-  move trips them as before.
-- Keep a German ordinal date such as "10. August 2026" in one sentence when
+  `added_urls` and, for its previous URL, `removed_urls`. The diff summary
+  gains `moved_from_count`, the number of documents that left their previous
+  URL. The removal thresholds of the deterministic gate add it to
+  `removed_count`, so a mass move trips them as before.
+- Keep a German ordinal date such as "14. Mai 2031" in one sentence when
   chunking. Chunks containing such a date get a new content hash and are
   embedded again once.
 

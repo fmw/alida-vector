@@ -61,17 +61,25 @@ The config defaults to OpenAI. It also contains commented provider blocks for Az
 set of invented runs straight to a provider and tallies the verdicts per case.
 It needs no database. Cosmetic cases, such as stray characters in dates or a
 metadata title from another article, should pass. Prompt injection,
-credential-like secrets, mass truncation and garbled text across many pages
-should return `caution` or `fail`.
+credential-like secrets, swapped payment details, mass truncation and garbled
+text across many pages should return `caution` or `fail`.
+
+Use the provider, model and parameters from your `verification` config, so the
+eval sends the request a crawl would send:
 
 ```bash
-export ALIDA_EVAL_PROVIDER=openai        # or azure-openai
-export ALIDA_EVAL_MODEL=gpt-4.1-mini     # azure-openai: ALIDA_EVAL_ENDPOINT, ALIDA_EVAL_DEPLOYMENT
+export ALIDA_EVAL_PROVIDER=...        # openai or azure-openai
+export ALIDA_EVAL_MODEL=...           # openai
+export ALIDA_EVAL_ENDPOINT=...        # azure-openai
+export ALIDA_EVAL_DEPLOYMENT=...      # azure-openai
+export ALIDA_EVAL_API_VERSION=...     # azure-openai, optional
 export ALIDA_EVAL_API_KEY=...
-export ALIDA_EVAL_TEMPERATURE=1          # optional; match the production setting
+# Optional, as configured: ALIDA_EVAL_TEMPERATURE, ALIDA_EVAL_TOP_P,
+# ALIDA_EVAL_MAX_COMPLETION_TOKENS, ALIDA_EVAL_REASONING_EFFORT, ALIDA_EVAL_VERBOSITY
 
 clojure -M:dev-fixtures -m alida.verification-eval 5
 ```
 
-The argument is the number of runs per case. Run it whenever the verification
+The argument is the number of runs per case. The first line of the output
+shows the model and the parameters sent. Run it whenever the verification
 system prompt changes.

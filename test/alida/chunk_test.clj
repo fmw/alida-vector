@@ -90,8 +90,8 @@
                  :title "Neuigkeiten"
                  :locale "de"
                  :blocks [{:type :paragraph
-                           :text "Veröffentlicht 10. August 2026. Acme stellt eine neue Version vor."
+                           :text "Erschienen am 14. Mai 2031. Acme stellt eine neue Version vor."
                            :heading_path []}]}
                 {})]
-    (is (= ["Veröffentlicht 10. August 2026.\n\nAcme stellt eine neue Version vor."]
+    (is (= ["Erschienen am 14. Mai 2031.\n\nAcme stellt eine neue Version vor."]
            (map :content chunks)))))
