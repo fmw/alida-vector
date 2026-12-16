@@ -660,7 +660,8 @@
                 :added_count 0
                 :removed_count 0
                 :changed_count 1
-                :moved_count 0}
+                :moved_count 0
+                :moved_from_count 0}
                (jsonb-value (get-in result [:run-diff :summary]))))
         (is (= 1 (count (jsonb-value (get-in result [:run-diff :changed_urls])))))
         (is (str/includes? (get-in result [:report :full_report]) "Changed URLs"))))))
