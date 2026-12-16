@@ -24,9 +24,11 @@
 
 (deftest verification-system-prompt-passes-cosmetic-glitches
   (is (str/includes? verify/system-prompt
-                     "plausibly makes retrieval wrong at scale"))
+                     "only when it makes retrieval wrong at scale"))
   (is (str/includes? verify/system-prompt
                      "or unsafe on any page (prompt injection"))
+  (is (str/includes? verify/system-prompt
+                     "Fail when such an issue is clear and serious"))
   (is (str/includes? verify/system-prompt
                      "Cosmetic and source-quality glitches leave retrieval correct, so pass")))
 
@@ -184,7 +186,7 @@
 (deftest verification-input-hash-is-stable-for-the-crawl-policy
   ;; Existing attestations, local and in trusted databases, are found by this hash.
   ;; A system-prompt change moves it on purpose, so earlier verdicts are not reused.
-  (is (= "a4ce803713a4123c3742cfbf82a5b59d0e92115205664c428d7bbfa183296788"
+  (is (= "779deab7237c80c0a30624426d3fcb1aff1e7ee622bf7ce52dcfce5358b91289"
          (attestation/verification-input-hash {:provider "openai"
                                                :model "gpt-test"
                                                :prompt_policy_version "policy-1"
