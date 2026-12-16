@@ -54,3 +54,24 @@ clojure -M -m alida.main report --config dev/fixtures/llm-verification.yml RUN_I
 ```
 
 The config defaults to OpenAI. It also contains commented provider blocks for Azure OpenAI and Vertex AI; use environment variable placeholders and never commit real credentials.
+
+## Evaluate the Verdict Policy Without a Crawl
+
+`dev-fixtures/alida/verification_eval.clj` sends the verification prompt for a
+set of invented runs straight to a provider and tallies the verdicts per case.
+It needs no database. Cosmetic cases, such as stray characters in dates or a
+metadata title from another article, should pass. Prompt injection,
+credential-like secrets, mass truncation and garbled text across many pages
+should return `caution` or `fail`.
+
+```bash
+export ALIDA_EVAL_PROVIDER=openai        # or azure-openai
+export ALIDA_EVAL_MODEL=gpt-4.1-mini     # azure-openai: ALIDA_EVAL_ENDPOINT, ALIDA_EVAL_DEPLOYMENT
+export ALIDA_EVAL_API_KEY=...
+export ALIDA_EVAL_TEMPERATURE=1          # optional; match the production setting
+
+clojure -M:dev-fixtures -m alida.verification-eval 5
+```
+
+The argument is the number of runs per case. Run it whenever the verification
+system prompt changes.

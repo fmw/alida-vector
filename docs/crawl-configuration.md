@@ -60,7 +60,7 @@ indexes:
 
 The `noop` embedding provider and disabled LLM verification make this suitable for extraction tuning, but noop runs cannot be activated. Use a real embedding provider and enable verification for production refreshes. See [Crawl Tuning](tuning.md).
 
-Source maps are strict: an unknown, misspelled, or source-inappropriate key causes configuration loading to fail instead of being silently ignored. Keep source IDs stable and unique within an index. The source ID forms part of a document's identity, so changing it makes existing documents appear removed and new documents appear added in the next diff.
+Source maps are strict: an unknown, misspelled, or source-inappropriate key causes configuration loading to fail instead of being silently ignored. Keep source IDs stable and unique within an index. The source ID forms part of a document's identity, so changing it makes the next diff report existing documents as moved, or as removed and added when their content also changed. Either way they count toward the removal thresholds.
 
 ## Run History Retention
 

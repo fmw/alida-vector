@@ -1,5 +1,6 @@
 (ns alida.verify-test
   (:require [alida.core.attestation :as attestation]
+            [alida.diff :as diff]
             [alida.verify :as verify]
             [clojure.data.json :as json]
             [clojure.string :as str]
@@ -20,6 +21,12 @@
                      "do not merely state that validation passed"))
   (is (str/includes? verify/system-prompt "content_changes_omitted"))
   (is (str/includes? verify/system-prompt "content_changes_continuation")))
+
+(deftest verification-system-prompt-passes-cosmetic-glitches
+  (is (str/includes? verify/system-prompt
+                     "use it only when an issue plausibly makes retrieval wrong or unsafe at scale"))
+  (is (str/includes? verify/system-prompt
+                     "Cosmetic and source-quality glitches leave retrieval correct, so pass")))
 
 (deftest deterministic-gate-passes-when-thresholds-are-not-exceeded
   (is (= {:deterministic_verdict "pass"
@@ -61,6 +68,33 @@
              :max_item_failure_percentage
              :max_empty_or_short_document_percentage}
            (set (map :check (:deterministic_findings result)))))))
+
+(deftest deterministic-gate-counts-moved-pages-as-removals
+  (let [page (fn [path n]
+               {:source_id "docs"
+                :canonical_url (str "https://example.test/" path "/" n)
+                :normalized_content_hash (str "hash-" n)})
+        run-diff (diff/compute (mapv #(page "old" %) (range 10))
+                               (mapv #(page "new" %) (range 10)))
+        result (verify/deterministic-gate
+                {:deterministic_thresholds {:max_removed_absolute 5
+                                            :max_removed_percentage 0.5}}
+                {:document_count 10
+                 :error_count 0}
+                run-diff)]
+    (is (= 0 (get-in run-diff [:summary :removed_count])))
+    (is (= "caution" (:deterministic_verdict result)))
+    (is (= [{:check :max_removed_absolute
+             :actual 10
+             :details {:removed_count 0 :moved_from_count 10}}
+            {:check :max_removed_percentage
+             :actual 1.0
+             :details {:removed_count 0 :moved_from_count 10 :previous_document_count 10}}]
+           (map (fn [{:keys [check details]}]
+                  {:check check
+                   :actual (:actual details)
+                   :details (dissoc details :actual :threshold)})
+                (:deterministic_findings result))))))
 
 (deftest deterministic-gate-includes-skipped-items-in-item-percentage-denominators
   (let [result (verify/deterministic-gate
@@ -147,7 +181,8 @@
 
 (deftest verification-input-hash-is-stable-for-the-crawl-policy
   ;; Existing attestations, local and in trusted databases, are found by this hash.
-  (is (= "de55992f02e9ff6593abd6062b9b2bea15fbef7b0b37eb045e0f86768e2f1139"
+  ;; A system-prompt change moves it on purpose, so earlier verdicts are not reused.
+  (is (= "8f61acd9c3cad5af3d6c9282e7eeac0445bfa86ccc27ababdfb04b1758b8d2b5"
          (attestation/verification-input-hash {:provider "openai"
                                                :model "gpt-test"
                                                :prompt_policy_version "policy-1"
@@ -196,13 +231,11 @@
                  {:run_id #uuid "018c9099-041d-7f5b-9b65-5b8f08f8e61d"
                   :index_name "docs"
                   :deterministic_verification {:deterministic_verdict "pass"}
-                  :diff {:summary {:added_count 2
+                  :diff {:summary {:added_count 1
                                    :changed_count 1
                                    :moved_count 1}
                          :added_urls [{:source_id "docs"
-                                       :canonical_url "https://example.test/added"}
-                                      {:source_id "docs"
-                                       :canonical_url "https://example.test/moved"}]
+                                       :canonical_url "https://example.test/added"}]
                          :changed_urls [{:source_id "docs"
                                         :canonical_url "https://example.test/changed"
                                         :previous_normalized_content_hash "old-hash"
@@ -229,7 +262,7 @@
         documents (prompt-json-section prompt "Documents for full diff validation")
         documents-by-url (into {} (map (juxt :canonical_url identity)) documents)]
     (is (= 1 (count prompts)))
-    (is (= {:added_urls 2
+    (is (= {:added_urls 1
             :changed_urls 1
             :moved_urls 1}
            (:document_diff_entry_counts prompt-diff)))
@@ -248,8 +281,7 @@
             :added_segments ["Sixty (60) days"]}
            (get-in documents-by-url
                    ["https://example.test/changed" :content_changes])))
-    (is (= [{:classification "added"}
-            {:previous_canonical_url "https://example.test/previous"
+    (is (= [{:previous_canonical_url "https://example.test/previous"
              :current_canonical_url "https://example.test/moved"
              :classification "moved"}]
            (get-in documents-by-url

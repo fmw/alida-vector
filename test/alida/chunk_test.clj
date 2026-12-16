@@ -83,3 +83,15 @@
             "Another long nested section name"
             "Deep subsection with many words"]
            (:heading_path (first chunks))))))
+
+(deftest keeps-german-ordinal-dates-on-one-line
+  (let [chunks (chunk/section-aware
+                {:canonical_url "https://example.test/news"
+                 :title "Neuigkeiten"
+                 :locale "de"
+                 :blocks [{:type :paragraph
+                           :text "Veröffentlicht 10. August 2026. Acme stellt eine neue Version vor."
+                           :heading_path []}]}
+                {})]
+    (is (= ["Veröffentlicht 10. August 2026.\n\nAcme stellt eine neue Version vor."]
+           (map :content chunks)))))

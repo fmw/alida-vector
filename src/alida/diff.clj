@@ -33,6 +33,10 @@
         :locale (:locale current)
         :normalized_content_hash (:normalized_content_hash current)}))))
 
+(defn- content-hashes
+  [documents]
+  (into #{} (keep :normalized_content_hash) documents))
+
 (defn compute
   [previous-documents current-documents]
   (let [previous-by-id (by-identity previous-documents)
@@ -48,9 +52,11 @@
                        :when (not= (:normalized_content_hash previous)
                                    (:normalized_content_hash current))]
                    (changed-entry previous current)))
-        added (mapv url-entry added-docs)
-        removed (mapv url-entry removed-docs)
-        moved (moved-entries removed-docs added-docs)]
+        moved (moved-entries removed-docs added-docs)
+        ;; A moved page is reported once, as a move, not also as an addition and a removal.
+        moved-hashes (set/intersection (content-hashes added-docs) (content-hashes removed-docs))
+        added (mapv url-entry (remove (comp moved-hashes :normalized_content_hash) added-docs))
+        removed (mapv url-entry (remove (comp moved-hashes :normalized_content_hash) removed-docs))]
     {:summary {:previous_document_count (count previous-documents)
                :current_document_count (count current-documents)
                :added_count (count added)
