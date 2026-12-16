@@ -19,3 +19,17 @@
   (let [pieces (token/pieces 5 (apply str (repeat 100 "x")))]
     (is (< 1 (count pieces)))
     (is (every? #(<= (token/estimate %) 5) pieces))))
+
+(deftest keeps-german-ordinal-dates-in-one-sentence
+  (is (= ["Erschienen am 14. Mai 2031." "Version 10." "The next release follows."]
+         (token/split-sentences
+          "Erschienen am 14. Mai 2031. Version 10. The next release follows.")))
+  (is (= ["Am 1. März 2026 beginnt die Wartung."]
+         (token/split-sentences "Am 1. März 2026 beginnt die Wartung."))))
+
+(deftest keeps-german-ordinal-dates-whole-beside-overlong-sentences
+  (let [overlong (str/join "" (repeat 100 "x"))
+        pieces (token/pieces 16 (str "Erschienen am 14. Mai 2031. " overlong))]
+    (is (= "Erschienen am 14. Mai 2031." (first pieces)))
+    (is (< 2 (count pieces)))
+    (is (every? #(<= (token/estimate %) 16) pieces))))

@@ -22,17 +22,16 @@
         result (diff/compute previous current)]
     (is (= {:previous_document_count 4
             :current_document_count 4
-            :added_count 2
-            :removed_count 2
+            :added_count 1
+            :removed_count 1
             :changed_count 1
-            :moved_count 1}
+            :moved_count 1
+            :moved_from_count 1}
            (:summary result)))
-    (is (= #{"https://example.test/added"
-             "https://example.test/moved-to"}
-           (set (map :canonical_url (:added_urls result)))))
-    (is (= #{"https://example.test/removed"
-             "https://example.test/moved-from"}
-           (set (map :canonical_url (:removed_urls result)))))
+    (is (= ["https://example.test/added"]
+           (map :canonical_url (:added_urls result))))
+    (is (= ["https://example.test/removed"]
+           (map :canonical_url (:removed_urls result))))
     (is (= [{:source_id "docs"
              :canonical_url "https://example.test/changed"
              :title "https://example.test/changed"
@@ -48,3 +47,24 @@
              :locale "en"
              :normalized_content_hash "moved-hash"}]
            (:moved_urls result)))))
+
+(deftest reports-a-moved-document-only-as-a-move
+  (let [result (diff/compute [(doc "docs" "https://example.test/old-path" "moved-hash")]
+                             [(doc "docs" "https://example.test/new-path" "moved-hash")])]
+    (is (= {:added_count 0 :removed_count 0 :moved_count 1 :moved_from_count 1}
+           (select-keys (:summary result) [:added_count :removed_count :moved_count :moved_from_count])))
+    (is (empty? (:added_urls result)))
+    (is (empty? (:removed_urls result)))))
+
+(deftest counts-moved-from-documents-by-identity
+  (let [result (diff/compute [(doc "docs" "https://example.test/about" "about-hash")
+                              (doc "blog" "https://example.test/about" "about-hash")]
+                             [(doc "docs" "https://example.test/company" "about-hash")])]
+    (is (= {:moved_count 2 :moved_from_count 2}
+           (select-keys (:summary result) [:moved_count :moved_from_count])))))
+
+(deftest documents-without-a-content-hash-are-never-moves
+  (let [result (diff/compute [(doc "docs" "https://example.test/old-path" nil)]
+                             [(doc "docs" "https://example.test/new-path" nil)])]
+    (is (= {:added_count 1 :removed_count 1 :moved_count 0 :moved_from_count 0}
+           (select-keys (:summary result) [:added_count :removed_count :moved_count :moved_from_count])))))

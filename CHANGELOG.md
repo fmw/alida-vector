@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Pass crawls whose only issues are cosmetic or source-quality glitches, such
+  as stray characters, date formatting, a metadata title that differs from a
+  coherent page, or duplicate thank-you pages. The LLM verifier mentions them
+  in its reasoning and keeps `caution` and `fail` for issues that make
+  retrieval wrong at scale or unsafe on any page. The new system prompt
+  changes every verification input hash, so earlier attestations are not
+  reused.
+- Report a moved URL only under `moved_urls`, no longer also under
+  `added_urls` and, for its previous URL, `removed_urls`. The diff summary
+  gains `moved_from_count`, the number of documents that left their previous
+  URL. The removal thresholds of the deterministic gate add it to
+  `removed_count`, so a mass move trips them as before.
+- Keep a German ordinal date such as "14. Mai 2031" in one sentence when
+  chunking. Chunks containing such a date get a new content hash and are
+  embedded again once.
+
 ## 0.2.0 - 2026-12-08
 
 **Breaking container changes:**
