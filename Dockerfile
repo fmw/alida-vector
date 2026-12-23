@@ -1,4 +1,4 @@
-FROM clojure:temurin-21-tools-deps-trixie-slim@sha256:409995bf08397d395576129ae99a1f464cfc6e3127c578d1206a00f21f1c9876 AS builder
+FROM clojure:temurin-21-tools-deps-trixie-slim@sha256:f119f0b35b738f50ac5027d741249599957390d079f2401ee2bbf5760912c440 AS builder
 
 WORKDIR /workspace
 
